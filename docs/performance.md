@@ -9,7 +9,7 @@ Performance measurements, analysis, and optimization roadmap for the PCIe-AXI br
 | PCIe Generation | Gen5 x16 |
 | Link Speed | 64 GT/s (~63 GB/s theoretical) |
 | Clock Frequency | 500 MHz (2 ns/cycle) |
-| AXI Data Width | 64-bit |
+| AXI Data Width | DMA datapath `DMA_DATA_W`, default 512-bit (64 / 256 / 512 hardware-verified, [DMA Datapath Width](axi-width.md)); BAR access 64-bit |
 | Max Payload Size | 512 bytes (128 DW), DMA `burst_len` 64 (v5; 128 B in v4, 32 B up to v3) |
 | Max Read Request Size | 512 bytes (128 DW) (v5; 128 B in v4, 32 B up to v3) |
 | Outstanding Transactions | 1 |
@@ -348,11 +348,16 @@ eventfd read. us:
 5. Report the placement with every number. Unpinned runs land on either
    socket: this produced the 88-90 us vs. 111-112 us H2C 4 KB results seen
    before 0x1C.
+6. Fix the CPU frequency of the measuring core while measuring
+   (`echo performance | sudo tee
+   /sys/devices/system/cpu/cpu24/cpufreq/scaling_governor`, back to
+   `schedutil` afterwards). With `schedutil` the same bitstream gave two
+   levels about 10 % apart between rounds (0x2B H2C 4 KB: 10.14 / 9.14 /
+   9.15 us; 0x2F: 10.13 / 10.17 / 10.15 us); with `performance` rounds
+   agree within 1 % (found while measuring 0x2F, see Design v5 below).
 
-Open questions: the frequency governor was left at `schedutil`
-(`performance` was not tried on this shared host), and DDIO behaviour
-(whether the FPGA's writes land in the near socket's L3) was not measured
-directly.
+Open question: DDIO behaviour (whether the FPGA's writes land in the near
+socket's L3) was not measured directly.
 
 ### Design v4 (Build 0x1D): variable-length TLPs up to 128 B
 
@@ -482,6 +487,73 @@ C2H 9.62 / 7.42 / 6.26 us.
   traffic (H2C 4 KB 84.7 vs 76.9 us), so compare within a table, not across
   days.
 
+### Design v5, configurable DMA width (Builds 0x2F / 0x30 / 0x2E)
+
+DMA datapath width as a parameter ([design](axi-width.md)), the same RTL
+built at three widths: 0x2F 64-bit, 0x30 256-bit, 0x2E 512-bit, all
+meeting timing at 500 MHz ([timing](axi-width.md#timing-at-500-mhz)).
+Measured 2026-12-19, `numactl --physcpubind=24 --membind=1`, CPU 24 at the
+`performance` governor (2.4 GHz) during the runs, iommufd backend, every
+transfer data-checked; same method as the Design v5 table
+(`dma_test compare <size> 1000`, `burst_len` 4 / 16 / 64, 3 rounds; rounds
+agree within 1 %).
+
+#### Hardware checks (each build)
+
+| Check | 0x2F (64) | 0x30 (256) | 0x2E (512) |
+|-------|-----------|------------|------------|
+| `dump_debug test`, `dma_test regs`, `dma_test credits` (P 63 / 959, NP 63, CPL infinite) | PASS | PASS | PASS |
+| Polled h2c/c2h, sizes 1 B - 4 KB x offsets 0, 7, 8, 24, 56, 60 (all 8 lanes of a 64 B beat), 10 each | 98/98 | 98/98 | 98/98 |
+| MSI-X and write-back, 8 B - 4 KB (multiples of 8 B), 100 each direction | 14/14 | 14/14 | 14/14 |
+| Byte-exact sizes 1 - 4000 B x offsets 1, 3, 37 x 32 / 128 / 512 B TLPs x align64 off/on | 216/216 | 216/216 | 216/216 |
+| AER after all runs | none | none | none |
+
+The MSI-X and write-back modes of `dma_test` compare whole QWs, so they
+take sizes in multiples of 8 B (at 65 B they report a mismatch on the
+bytes after the transfer; the DMA writes only the 65th byte, as the polled
+byte-exact test confirms).
+
+0x2F against 0x2B (64-bit, buffers before banking): equal (H2C 4 KB
+9.12 vs. 9.14 / 9.15 us in the 0x2B rounds at the higher CPU clock, C2H
+3.13 vs. 3.13 us). Banking costs nothing at 64 bits.
+
+#### 64-bit vs. 256-bit vs. 512-bit DMA datapath
+
+Write-back completion, us (average of the round averages); throughput =
+size / time at 512 B TLPs.
+
+| Size | Dir | 64-bit 32 / 128 / 512 B TLPs | 256-bit | 512-bit | 512 B TLPs: MB/s 64 / 256 / 512-bit |
+|------|-----|------------------------------|---------|---------|-------------------------------------|
+| 64 B | H2C | 1.92 / 1.35 / 1.36 | 2.03 / 1.42 / 1.33 | 2.02 / 1.43 / 1.42 | 47 / 48 / 45 |
+| 256 B | H2C | 5.54 / 2.10 / 1.53 | 5.39 / 1.97 / 1.39 | 5.76 / 2.11 / 1.50 | 167 / 184 / 171 |
+| 1 KB | H2C | 19.95 / 6.24 / 2.83 | 19.40 / 5.69 / 2.24 | 19.41 / 5.64 / 2.22 | 362 / 457 / 461 |
+| 4 KB | H2C | 77.66 / 22.76 / 9.12 | 75.33 / 20.46 / 6.81 | 75.38 / 20.31 / 6.70 | 449 / 601 / **611** (1.36x) |
+| 64 B | C2H | 0.77 / 0.78 / 0.78 | 0.84 / 0.83 / 0.77 | 0.84 / 0.83 / 0.82 | 82 / 83 / 78 |
+| 256 B | C2H | 1.03 / 0.90 / 0.91 | 0.95 / 0.79 / 0.82 | 1.04 / 0.87 / 0.88 | 281 / 312 / 291 |
+| 1 KB | C2H | 2.09 / 1.44 / 1.38 | 1.72 / 1.06 / 0.97 | 1.72 / 1.01 / 0.93 | 742 / 1056 / 1101 |
+| 4 KB | C2H | 6.32 / 3.66 / 3.13 | 4.79 / 2.12 / 1.56 | 4.80 / 1.86 / 1.31 | 1309 / 2626 / **3127** (2.39x) |
+
+4 KB, 512 B TLPs, poll / MSI-X: H2C 9.12 / 12.07 (64) -> 6.84 / 10.23
+(256) -> 6.79 / 10.08 us (512); C2H 3.12 / 6.59 -> 1.59 / 5.00 -> 1.43 /
+4.73 us.
+
+- **C2H 4 KB 2.39x** (3.13 -> 1.31 us, 3.1 GB/s). Each 512 B chunk is
+  copied twice inside the FPGA (local RAM -> DMA buffer -> bridge), at Q
+  QWs per cycle: 2 x 64 beats = 256 ns at 64 bits, 2 x 16 = 64 ns at 256,
+  2 x 8 = 32 ns at 512. Over 8 chunks that predicts 1.54 us saved from 64
+  to 256 bits (measured 1.57 us) and 0.26 us from 256 to 512 bits
+  (measured 0.25 us). The 1.31 us left is the fixed start and completion
+  cost plus the 8 MWr TLPs on the link.
+- **H2C 4 KB 1.36x** (9.12 -> 6.70 us): the same copy saving, then each
+  chunk waits for the host's completions (one read outstanding,
+  ~0.8 us per 512 B chunk at 512 bits). 256 -> 512 bits gains only 2 %.
+  The next step for H2C is more than one read outstanding, not width.
+- Transfers up to 256 B are within 0.15 us at all widths: a 64 B or 256 B
+  chunk is 1-4 beats at 256 / 512 bits, so the copy saving is a few ns and
+  the extra chunk-setup cycles cancel it.
+- 32 B TLPs (128 chunks per 4 KB) gain little from width: per-chunk setup
+  and the host round trip dominate.
+
 ### v1 vs v2 Comparison
 
 | Metric | v1 (0x0D) | v2 (0x19) | Note |
@@ -584,6 +656,17 @@ Descriptor-based transfers for zero-copy I/O.
 | 0x1F | 75692d7+ | -0.205 ns | Credit checks registered. Fails: CplD write into the 64-entry read buffer, TX adapter flags read from RAM (4968 endpoints) |
 | 0x20 | 75692d7+ | -0.006 ns | CplD write stage, adapter flags in registers. Fails: read buffer write-enable decode (3 endpoints) |
 | 0x21 | 75692d7+ | 0.000 ns | Write-enable mask precomputed from the write pointer (hold +0.012 ns). **Design v5**, hardware-verified (see above). No margin |
+| 0x22 | 037d86b+ | -0.076 ns | v5 configurable width, DMA datapath 64-bit. Fails: chunk limits and beat count in one cycle |
+| 0x23 | 037d86b+ | -0.309 ns | v5 configurable width, 512-bit. Fails setup (as 0x22) and recovery -0.072 ns (reset fan-out to wide data registers) |
+| 0x24 | 037d86b+ | +0.003 ns | v5 configurable width, 64-bit, beat count in its own state. Met (hold +0.009 ns) |
+| 0x25 | 037d86b+ | -0.230 ns | v5 configurable width, 512-bit, data registers without reset (recovery +0.210 ns). Fails: wide gather / scatter and RX paths ([details](axi-width.md#timing-at-500-mhz)) |
+| 0x26-0x2A | 037d86b+ | -0.054 .. -0.119 ns | v5 configurable width, 512-bit: further fixes move the worst path around; 0x2A shows congestion (194 path groups, IP internals included) |
+| 0x2B | 037d86b+ | +0.067 ns | v5 configurable width, 64-bit, final RTL (hold +0.001 ns) |
+| 0x2C | 037d86b+ | 0.000 ns | v5 configurable width, **256-bit**, same RTL (hold +0.005 ns). No margin |
+| 0x2D | 037d86b+ | +0.027 ns | v5 configurable width, 512-bit, banked lane-aligned buffers: setup met. Fails recovery -0.031 ns (reset into the `bmem` block RAM read address, 976 endpoints) |
+| 0x2E | 037d86b+ | +0.011 ns | v5 configurable width, **512-bit**, `brow` without reset. Met (hold +0.018 ns, recovery +0.496 ns) |
+| 0x2F | 037d86b+ | +0.138 ns | v5 configurable width, 64-bit, same RTL as 0x2E. Met (hold +0.017 ns) |
+| 0x30 | 037d86b+ | +0.110 ns | v5 configurable width, 256-bit, same RTL as 0x2E. Met (hold +0.013 ns) |
 
 ## Test Commands
 

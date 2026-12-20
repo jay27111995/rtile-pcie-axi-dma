@@ -9,6 +9,9 @@ Intel Agilex 7 R-Tile (PCIe Gen5 x16).
 - **Bidirectional DMA** between host memory and FPGA local RAM, byte-exact
   lengths (1 B - 4 KB) in variable-length TLPs of up to 512 B, with R-Tile
   TX credit checks
+- **Configurable DMA datapath width** (64-1024 bits, default 512; 512 meets
+  timing at 500 MHz): C2H 4 KB in 1.31 us (3.1 GB/s), 2.39x the 64-bit
+  datapath
 - **MSI-X interrupt** or **completion write-back** on DMA completion
 - **BAR reads** up to 4KB, completions split at the 64 B RCB
 - **Three debug sniffers** with shared timestamp for trace correlation
@@ -19,7 +22,7 @@ Intel Agilex 7 R-Tile (PCIe Gen5 x16).
 ### Simulation
 
 ```bash
-cd tb && ./run.sh           # Run all 30 integration tests
+cd tb && ./run.sh           # Run all 31 integration tests (DMA_W=64..1024, default 512)
 cd tb && ./run_tests.sh     # Run regression + benchmarks
 ```
 
@@ -51,6 +54,7 @@ sudo ./dma_test 0000:b1:00.0 h2c 64
 | [Simulation](docs/simulation.md) | Verilator testbench and co-simulation |
 | [FPGA Build](docs/fpga-build.md) | Building and programming the FPGA |
 | [Performance](docs/performance.md) | Measurements, analysis, optimization roadmap |
+| [DMA Datapath Width](docs/axi-width.md) | Configurable AXI width of the DMA datapath (64-1024 bits) |
 | [Variable-Length TLPs](docs/variable-tlp.md) | TLP sizing rules (PCIe 6.0, R-Tile), design notes and status |
 | [Dev Guide](docs/dev-guide.md) | Development workflow and known issues |
 
@@ -79,7 +83,7 @@ sudo ./dma_test 0000:b1:00.0 h2c 64
 
 | Test Suite | Result |
 |------------|--------|
-| Integration tests | 30/30 PASS |
+| Integration tests | 31/31 PASS (DMA width 64, 128, 256, 512, 1024) |
 | DMA burst tests | 13/13 PASS |
 | Regression tests | 7/7 PASS |
 | MSI-X table unit tests | 9/9 PASS |

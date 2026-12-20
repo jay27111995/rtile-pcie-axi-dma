@@ -1,8 +1,64 @@
 # Changelog
 
-## v5.0 - unreleased (512 B TLPs, TX credit checks)
+## v5.0 - unreleased (512 B TLPs, TX credit checks, configurable DMA width)
 
-**Hardware-verified on build 0x21.**
+**512 B TLPs and TX credit checks hardware-verified on build 0x21.
+Configurable DMA datapath width: simulation-verified at 64-1024 bits; timing
+met at 500 MHz for 64, 256 and 512 bits (0x2E, 512-bit: banked, lane-aligned
+buffers, see
+[DMA Datapath Width](docs/axi-width.md#timing-at-500-mhz)).
+Hardware-verified at 64 (0x2F), 256 (0x30) and 512 bits (0x2E), same RTL;
+512-bit vs 64-bit: C2H 4 KB 2.39x (3.1 GB/s), H2C 4 KB 1.36x (see
+Performance).**
+
+### Configurable DMA datapath width (after 0x21)
+See [DMA Datapath Width](docs/axi-width.md).
+- `DMA_DATA_W` (64 / 128 / 256 / 512 / 1024, default 512) sets the AXI data
+  width of the DMA engine's local and host ports, the bridge's host port
+  and the local RAM. BAR access stays 64-bit (lane adapter in `top`).
+  Register map, `burst_len` (QWs of 8 B, 1-64) and host tools unchanged.
+- Each side's burst starts at its own address; the DMA engine and the
+  bridge fill and read their QW buffers with a fixed lane rotation per
+  burst, so host and local addresses may sit in different lanes. The exact
+  QW count of each host request goes on `aruser` / `awuser`, so TLPs are
+  the same as with 64-bit AXI. Write-back record on the lane of `wb_addr`.
+- `build_fpga.sh <rev> [width]` (VERILOG_MACRO, width in the SOF name);
+  `DMA_W=<width>` for `run.sh` and `build_sim_server.sh`.
+- `tb_rtile` test 31: host lane x local lane combinations and write-back
+  record lanes. 31/31 at widths 64, 128, 256, 512 and 1024; co-sim clean at
+  64 and 512 (TLP counts identical).
+- Timing work (0x22-0x2E): beat counts and chunk limits in their own
+  states (`CALC_MIN`, `CALC_BEATS`, 3 cycles per chunk), wide data
+  registers without reset, `rx_st_ready` from registers only, registered
+  gather / scatter indices, parallel CplD counts, unconditional CplD stage
+  loads.
+- Builds 0x2B (64-bit, setup +67 ps) and 0x2C (256-bit, setup 0.000 ns):
+  n-1 checks, 120/120 polled transfers, MSI-X and write-back, 264/264
+  byte-exact transfers on each, no AER errors. 0x2B matches 0x21.
+  - **SOF (64):** `pcie-bridge-revid-0x2B-w64-git-v1.0-79-g037d86b-dirty-md5-c2a6e4e51945605376ced58f9c5fa3a6.sof`
+  - **SOF (256):** `pcie-bridge-revid-0x2C-w256-git-v1.0-79-g037d86b-dirty-md5-88557170e037df71d35c2157bb27b122.sof`
+- 512-bit timing (0x2D, 0x2E): the per-entry lane muxes caused routing
+  congestion (0x2A). The DMA engine buffers are now banked in source-lane
+  order (one bank per lane, one row per beat; the gather reads each bank
+  at its own row and rotates lanes once per chunk), and the bridge MRd
+  buffer is kept in host-lane order (CplD QWs written straight into
+  banks, an R beat is one row). The bank row register `brow` has no
+  reset: Quartus folds it into the block RAM read address (0x2D failed
+  recovery on 976 RAM ports).
+- Build 0x2E (512-bit, setup +11 ps, recovery +496 ps): self-test, 98/98
+  polled size x lane-offset transfers, MSI-X and write-back 14/14 (100
+  each direction), 216/216 byte-exact transfers (32 / 128 / 512 B TLPs,
+  align64 off / on), no AER errors.
+  - **SOF (512):** `pcie-bridge-revid-0x2E-w512-git-v1.0-79-g037d86b-dirty-md5-8360c4e4c407287d288157c852a292f2.sof`
+- Builds 0x2F (64-bit, setup +138 ps) and 0x30 (256-bit, setup +110 ps)
+  from the 0x2E RTL: the same checks pass on both. Final measurements on
+  0x2F / 0x30 / 0x2E with CPU 24 at the `performance` governor
+  (512 B TLPs, write-back): C2H 4 KB 3.13 / 1.56 / 1.31 us (1309 / 2626 /
+  3127 MB/s), H2C 4 KB 9.12 / 6.81 / 6.70 us (449 / 601 / 611 MB/s).
+  0x2F equals 0x2B.
+  - **SOF (64):** `pcie-bridge-revid-0x2F-w64-git-v1.0-79-g037d86b-dirty-md5-ce1f7fa90cdd2115b0fde1ce29e670ef.sof`
+  - **SOF (256):** `pcie-bridge-revid-0x30-w256-git-v1.0-79-g037d86b-dirty-md5-0612f35b4bc00b96dd18f34ac454ef13.sof`
+
 
 ### Changes
 See [Variable-Length TLPs, v5](docs/variable-tlp.md#v5-512-b-tlps-and-tx-credits).

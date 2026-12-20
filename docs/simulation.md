@@ -16,7 +16,8 @@ module load verilator/5.024  # If using modules
 ./run.sh
 ```
 
-Runs 30 tests:
+Runs 31 tests (`DMA_W=64|128|256|512|1024 ./run.sh`, default 512, sets the
+DMA datapath width, see [DMA Datapath Width](axi-width.md)):
 1. RAM write/read
 2. RAM multiple addresses
 3. Debug register read
@@ -53,6 +54,9 @@ Runs 30 tests:
 30. Finite TX credits after a credit re-init (P: 2 headers / 40 data, one
     512 B MWr at a time; NP 1; CPL 2 / 8), status register 0x40, back to
     infinite
+31. Host and local addresses in different lanes of a wide beat (host lane
+    0-7 x local lane 0-7, byte offsets 0 / 3, 1 B - 1000 B, both
+    directions) and the write-back record in all 8 lanes
 
 Every TLP the design sends goes through the checker in `tb/rtile_model.h`
 (MPS, 512 B limit, read request size, 4 KB, byte enables, 3DW/4DW format)

@@ -113,6 +113,13 @@ MSI-X Table + Pending Bit Array per PCIe Base Spec 6.8.2, 4 vectors.
 
 ## dma_engine.sv - DMA Controller
 
+The local and host AXI ports are `DMA_DATA_W` wide (parameter `DW`; design
+in [DMA Datapath Width](axi-width.md)): chunks stay in QWs, each side's
+burst starts at its own address, the chunk buffer is banked in source-lane
+order (one bank per lane, one row per beat; block RAM at 512 bits) and the
+gather rotates lanes once per chunk, and the exact QW count of each host
+request goes to the bridge on `aruser` / `awuser`.
+
 Bidirectional DMA between local RAM and host memory.
 
 **Registers (offset from 0x0000):**
@@ -161,10 +168,13 @@ and the interrupt fires as for a normal completion.
 
 ## axi_ram.sv - Local SRAM
 
-4KB synchronous RAM using M20K block RAM.
+4KB synchronous RAM using M20K block RAM, `DMA_DATA_W` wide (default 512:
+64 entries of 64 B; 64-bit: 512 x 8 B). BAR access is one QW: `top`
+replicates the write data on all lanes, shifts the strobes to the QW lane
+of the address and takes read data from that lane.
 
 **Features:**
-- 64-bit data width, 512 entries
+- `DMA_DATA_W` data width (64-1024), depth 4096 / (`DMA_DATA_W` / 8)
 - AXI4 burst support
 - Infers to M20K blocks on Agilex
 

@@ -60,7 +60,7 @@ Test the complete system with PCIe TLP simulation.
 
 | Test | Command | Description |
 |------|---------|-------------|
-| Integration | `./run.sh` | 30 end-to-end tests via tb_rtile.cpp |
+| Integration | `./run.sh` | 31 end-to-end tests via tb_rtile.cpp (`DMA_W=64..1024`, default 512; run 64 and 512) |
 
 **Tests included:**
 1. RAM write/read
@@ -93,6 +93,7 @@ Test the complete system with PCIe TLP simulation.
 28. 512 B TLPs and burst_len
 29. TX backpressure inside multi-beat TLPs
 30. Finite TX credits (re-init), credit status register
+31. Host / local lanes of wide DMA beats, write-back record lanes
 
 **When to update:**
 - When changing signal encoding or trace formats
@@ -143,7 +144,7 @@ cd tb/
 ./run_rtile_model.sh      # R-Tile model / TLP checker
 
 # Integration tests  
-./run.sh                  # Full system tests (30 tests)
+DMA_W=64 ./run.sh && ./run.sh   # Full system tests (31 tests), DMA width 64 and 512
 
 # Full regression
 ./run_tests.sh            # Everything + benchmarks
@@ -292,5 +293,5 @@ Expected output: All tests pass with 0 failures.
 
 1. **Larger TLPs** - 128 B variable-length TLPs (v4), 512 B multi-beat TLPs with TX credit checks (v5) ([Variable-Length TLPs](variable-tlp.md)); 512 B is the R-Tile and host limit
 2. **Multiple outstanding transactions** - Issue multiple MRd requests with tag tracking
-3. **Wider datapath** - Use 512-bit AVST native interface instead of 64-bit AXI
+3. **Wider datapath** - done in v5: configurable DMA datapath width, 512 bits meets timing at 500 MHz ([DMA Datapath Width](axi-width.md))
 4. **Scatter-gather DMA** - Descriptor-based transfers for zero-copy I/O

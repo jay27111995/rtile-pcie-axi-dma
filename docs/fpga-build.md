@@ -19,8 +19,14 @@ From the repository root, with an 8-bit revision ID (it becomes the PCIe
 Revision ID, `lspci ... (rev 1b)`):
 
 ```bash
-./build_fpga.sh 0x1B
+./build_fpga.sh 0x1B          # DMA datapath width 512 (default)
+./build_fpga.sh 0x1B 64       # 64-bit DMA datapath (v5 behaviour)
 ```
+
+The optional second argument sets the DMA datapath width (64, 128, 256,
+512, 1024; see [DMA Datapath Width](axi-width.md)). It is added to the
+build's qsf as `VERILOG_MACRO "DMA_DATA_W=<width>"` and appears in the SOF
+name (`...-revid-0x1B-w512-...`).
 
 A build takes about 25 minutes. To keep it running after logout:
 
