@@ -3,10 +3,10 @@
 
 set -o pipefail
 
-if [ $# -ne 1 ]; then
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
   echo "Error: Missing required argument."
-  echo "Usage: $0 <rev_id>"
-  echo "Example: $0 0x01"
+  echo "Usage: $0 <rev_id> [dma_data_width]"
+  echo "Example: $0 0x01 512   (DMA AXI width 64..1024, default 512)"
   exit 1
 fi
 if [[ ! $1 =~ ^0x[0-9a-fA-F][0-9a-fA-F]$ ]]; then
@@ -14,6 +14,11 @@ if [[ ! $1 =~ ^0x[0-9a-fA-F][0-9a-fA-F]$ ]]; then
   exit 1
 fi
 revid=$1
+dmaw=${2:-512}
+case "${dmaw}" in
+  64|128|256|512|1024) ;;
+  *) echo "Error: DMA data width must be 64, 128, 256, 512 or 1024."; exit 1 ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${SCRIPT_DIR}/build"
@@ -21,6 +26,7 @@ BUILD_DIR="${SCRIPT_DIR}/build"
 echo "=========================================="
 echo "rtile-pcie-axi-dma FPGA Build"
 echo "Revision ID: ${revid}"
+echo "DMA data width: ${dmaw}"
 echo "Build dir: ${BUILD_DIR}"
 echo "=========================================="
 
@@ -67,6 +73,7 @@ fi
 echo "[Step 4/4] Running Quartus compilation..."
 rm -f pcie_bridge.qsf
 cp "${SCRIPT_DIR}/fpga/pcie_bridge.qsf" pcie_bridge.qsf
+echo "set_global_assignment -name VERILOG_MACRO \"DMA_DATA_W=${dmaw}\"" >> pcie_bridge.qsf
 
 if ! quartus_sh --flow compile pcie_bridge; then
   echo "Error: Quartus compilation failed"
@@ -77,7 +84,7 @@ fi
 gitdesc=$(git -C "${SCRIPT_DIR}" describe --dirty --always --abbrev=7 2>/dev/null || echo "unknown")
 output=output_files/pcie_bridge.sof
 md5=$(md5sum "${output}" | cut -d ' ' -f1)
-final="pcie-bridge-revid-${revid}-git-${gitdesc}-md5-${md5}.sof"
+final="pcie-bridge-revid-${revid}-w${dmaw}-git-${gitdesc}-md5-${md5}.sof"
 cp "${output}" "${final}"
 cp "${final}" "${SCRIPT_DIR}/"
 

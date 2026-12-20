@@ -4,10 +4,15 @@
 // Adapts R-Tile 4-segment Avalon-ST interface to our single-segment design.
 // RX: rx_seg_fifo accepts all 4 segments (readyLatency 27) and feeds the
 // core one segment beat at a time (multi-segment TLPs as consecutive beats).
-// TX: one TLP of up to 128 B per cycle across segments 0..3 (tx_rl_adapter).
+// TX: TLPs of up to 512 B as 1024-bit beats on segments 0..3 (tx_rl_adapter).
+// DMA datapath width: `DMA_DATA_W (64..1024, default 512), set per build by
+// build_fpga.sh (VERILOG_MACRO) or +define+ in simulation.
 //-----------------------------------------------------------------------------
 `timescale 1ps/1ps
 `default_nettype none
+`ifndef DMA_DATA_W
+`define DMA_DATA_W 512
+`endif
 
 module axi_bridge_hw (
     input  wire          Clk_i,
@@ -249,7 +254,9 @@ module axi_bridge_hw (
     //=========================================================================
     // Core: PCIe-to-AXI bridge with RAM and DMA
     //=========================================================================
-    top u_core (
+    top #(
+        .DMA_DATA_W(`DMA_DATA_W)
+    ) u_core (
         .clk                  (Clk_i),
         .rst_n                (Rstn_i),
 

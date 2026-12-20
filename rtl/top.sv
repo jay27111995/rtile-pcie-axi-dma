@@ -16,7 +16,10 @@
 module top
   import rtile_pkg::*;
 #(
-    parameter int MSIX_NUM_VEC = 4  // must match the R-Tile MSI-X Table Size
+    parameter int MSIX_NUM_VEC = 4,   // must match the R-Tile MSI-X Table Size
+    // AXI data width of the DMA datapath: DMA engine local and host ports,
+    // bridge host port and local RAM (64..1024; BAR access stays 64-bit)
+    parameter int DMA_DATA_W   = 512
 ) (
     input logic clk,
     input logic rst_n,
@@ -80,8 +83,10 @@ module top
   logic [7:0] dma_host_awlen, dma_host_arlen;
   logic [2:0] dma_host_awsize, dma_host_arsize;
   logic [1:0] dma_host_awburst, dma_host_arburst;
-  logic [63:0] dma_host_wdata, dma_host_rdata;
-  logic [7:0] dma_host_wstrb;
+  localparam int DQ = DMA_DATA_W / 64;  // QWs per DMA beat
+  logic [DMA_DATA_W-1:0] dma_host_wdata, dma_host_rdata;
+  logic [DMA_DATA_W/8-1:0] dma_host_wstrb;
+  logic [6:0] dma_host_awuser, dma_host_aruser;  // exact QW counts
   logic dma_host_wlast, dma_host_rlast;
   logic [1:0] dma_host_bresp, dma_host_rresp;
   logic dma_host_awvalid, dma_host_awready, dma_host_wvalid, dma_host_wready;
@@ -111,8 +116,8 @@ module top
   logic [7:0] dma_local_awlen, dma_local_arlen;
   logic [2:0] dma_local_awsize, dma_local_arsize;
   logic [1:0] dma_local_awburst, dma_local_arburst;
-  logic [63:0] dma_local_wdata, dma_local_rdata;
-  logic [7:0] dma_local_wstrb;
+  logic [DMA_DATA_W-1:0] dma_local_wdata, dma_local_rdata;
+  logic [DMA_DATA_W/8-1:0] dma_local_wstrb;
   logic dma_local_wlast, dma_local_rlast;
   logic [1:0] dma_local_bresp, dma_local_rresp;
   logic dma_local_awvalid, dma_local_awready, dma_local_wvalid, dma_local_wready;
@@ -124,8 +129,8 @@ module top
   logic [7:0] ram_awlen, ram_arlen;
   logic [2:0] ram_awsize, ram_arsize;
   logic [1:0] ram_awburst, ram_arburst;
-  logic [63:0] ram_wdata, ram_rdata;
-  logic [7:0] ram_wstrb;
+  logic [DMA_DATA_W-1:0] ram_wdata, ram_rdata;
+  logic [DMA_DATA_W/8-1:0] ram_wstrb;
   logic ram_wlast, ram_rlast;
   logic [1:0] ram_bresp, ram_rresp;
   logic ram_awvalid, ram_awready, ram_wvalid, ram_wready;
@@ -179,7 +184,8 @@ module top
   //=========================================================================
   pcie_axi_bridge #(
       .AXI_ADDR_W(32),
-      .AXI_DATA_W(64)
+      .AXI_DATA_W(64),
+      .M_DATA_W  (DMA_DATA_W)
   ) u_bridge (
       .clk,
       .rst_n(rst_n_core),
@@ -239,6 +245,7 @@ module top
       // AXI Master input (DMA → host, AXI4 with burst)
       .m_axi_awaddr(dma_host_awaddr),
       .m_axi_awlen(dma_host_awlen),
+      .m_axi_awuser(dma_host_awuser),
       .m_axi_awsize(dma_host_awsize),
       .m_axi_awburst(dma_host_awburst),
       .m_axi_awvalid(dma_host_awvalid),
@@ -253,6 +260,7 @@ module top
       .m_axi_bready(dma_host_bready),
       .m_axi_araddr(dma_host_araddr),
       .m_axi_arlen(dma_host_arlen),
+      .m_axi_aruser(dma_host_aruser),
       .m_axi_arsize(dma_host_arsize),
       .m_axi_arburst(dma_host_arburst),
       .m_axi_arvalid(dma_host_arvalid),
@@ -430,8 +438,8 @@ module top
       .axi_awlen(dma_host_awlen),
       .axi_awvalid(dma_host_awvalid),
       .axi_awready(dma_host_awready),
-      .axi_wdata(dma_host_wdata),
-      .axi_wstrb(dma_host_wstrb),
+      .axi_wdata(dma_host_wdata[63:0]),  // lowest lane only
+      .axi_wstrb(dma_host_wstrb[7:0]),
       .axi_wlast(dma_host_wlast),
       .axi_wvalid(dma_host_wvalid),
       .axi_wready(dma_host_wready),
@@ -442,7 +450,7 @@ module top
       .axi_arlen(dma_host_arlen),
       .axi_arvalid(dma_host_arvalid),
       .axi_arready(dma_host_arready),
-      .axi_rdata(dma_host_rdata),
+      .axi_rdata(dma_host_rdata[63:0]),
       .axi_rresp(dma_host_rresp),
       .axi_rlast(dma_host_rlast),
       .axi_rvalid(dma_host_rvalid),
@@ -617,7 +625,9 @@ module top
   //=========================================================================
   // DMA Engine
   //=========================================================================
-  dma_engine u_dma (
+  dma_engine #(
+      .DW(DMA_DATA_W)
+  ) u_dma (
       .clk,
       .rst_n(rst_n_dma),
       // Control registers
@@ -667,6 +677,7 @@ module top
       // Host memory (AXI4 with burst)
       .m_host_awaddr(dma_host_awaddr),
       .m_host_awlen(dma_host_awlen),
+      .m_host_awuser(dma_host_awuser),
       .m_host_awsize(dma_host_awsize),
       .m_host_awburst(dma_host_awburst),
       .m_host_awvalid(dma_host_awvalid),
@@ -681,6 +692,7 @@ module top
       .m_host_bready(dma_host_bready),
       .m_host_araddr(dma_host_araddr),
       .m_host_arlen(dma_host_arlen),
+      .m_host_aruser(dma_host_aruser),
       .m_host_arsize(dma_host_arsize),
       .m_host_arburst(dma_host_arburst),
       .m_host_arvalid(dma_host_arvalid),
@@ -723,50 +735,60 @@ module top
   end
 
   // Mux to RAM (AXI4 with burst)
-  assign ram_awaddr        = arb_owner ? dma_local_awaddr : ram_bar_awaddr;
-  assign ram_awlen         = arb_owner ? dma_local_awlen : 8'd0;  // BAR access is single beat
-  assign ram_awsize        = arb_owner ? dma_local_awsize : 3'd3;  // 8 bytes
-  assign ram_awburst       = arb_owner ? dma_local_awburst : 2'b01;  // INCR
-  assign ram_awvalid       = arb_owner ? dma_local_awvalid : ram_bar_awvalid;
-  assign ram_wdata         = arb_owner ? dma_local_wdata : ram_bar_wdata;
-  assign ram_wstrb         = arb_owner ? dma_local_wstrb : ram_bar_wstrb;
-  assign ram_wlast         = arb_owner ? dma_local_wlast : 1'b1;  // BAR access is always last
-  assign ram_wvalid        = arb_owner ? dma_local_wvalid : ram_bar_wvalid;
-  assign ram_bready        = arb_owner ? dma_local_bready : ram_bar_bready;
-  assign ram_araddr        = arb_owner ? dma_local_araddr : ram_bar_araddr;
-  assign ram_arlen         = arb_owner ? dma_local_arlen : 8'd0;  // BAR access is single beat
-  assign ram_arsize        = arb_owner ? dma_local_arsize : 3'd3;  // 8 bytes
-  assign ram_arburst       = arb_owner ? dma_local_arburst : 2'b01;  // INCR
-  assign ram_arvalid       = arb_owner ? dma_local_arvalid : ram_bar_arvalid;
-  assign ram_rready        = arb_owner ? dma_local_rready : ram_bar_rready;
+  assign ram_awaddr  = arb_owner ? dma_local_awaddr : ram_bar_awaddr;
+  assign ram_awlen   = arb_owner ? dma_local_awlen : 8'd0;  // BAR access is single beat
+  assign ram_awsize  = arb_owner ? dma_local_awsize : 3'd3;  // 8 bytes (ignored)
+  assign ram_awburst = arb_owner ? dma_local_awburst : 2'b01;  // INCR
+  assign ram_awvalid = arb_owner ? dma_local_awvalid : ram_bar_awvalid;
+  // BAR access is one QW: replicated on all lanes, strobes on its lane; the
+  // read lane is captured with the BAR read address
+  wire  [5:0] bar_wlane = 6'((ram_bar_awaddr >> 3) & 32'(DQ - 1));
+  logic [5:0] bar_rlane;
+  always_ff @(posedge clk or negedge rst_n_ram) begin
+    if (!rst_n_ram) bar_rlane <= '0;
+    else if (ram_bar_arvalid && ram_bar_arready)
+      bar_rlane <= 6'((ram_bar_araddr >> 3) & 32'(DQ - 1));
+  end
+  assign ram_wdata = arb_owner ? dma_local_wdata : {DQ{ram_bar_wdata}};
+  assign ram_wstrb = arb_owner ? dma_local_wstrb :
+      ((DMA_DATA_W / 8)'(ram_bar_wstrb) << (bar_wlane * 8));
+  assign ram_wlast = arb_owner ? dma_local_wlast : 1'b1;  // BAR access is always last
+  assign ram_wvalid = arb_owner ? dma_local_wvalid : ram_bar_wvalid;
+  assign ram_bready = arb_owner ? dma_local_bready : ram_bar_bready;
+  assign ram_araddr = arb_owner ? dma_local_araddr : ram_bar_araddr;
+  assign ram_arlen = arb_owner ? dma_local_arlen : 8'd0;  // BAR access is single beat
+  assign ram_arsize = arb_owner ? dma_local_arsize : 3'd3;  // 8 bytes
+  assign ram_arburst = arb_owner ? dma_local_arburst : 2'b01;  // INCR
+  assign ram_arvalid = arb_owner ? dma_local_arvalid : ram_bar_arvalid;
+  assign ram_rready = arb_owner ? dma_local_rready : ram_bar_rready;
 
   // Response back to requesters
-  assign ram_bar_awready   = !arb_owner && ram_awready;
-  assign ram_bar_wready    = !arb_owner && ram_wready;
-  assign ram_bar_bresp     = ram_bresp;
-  assign ram_bar_bvalid    = !arb_owner && ram_bvalid;
-  assign ram_bar_arready   = !arb_owner && ram_arready;
-  assign ram_bar_rdata     = ram_rdata;
-  assign ram_bar_rresp     = ram_rresp;
-  assign ram_bar_rvalid    = !arb_owner && ram_rvalid;
+  assign ram_bar_awready = !arb_owner && ram_awready;
+  assign ram_bar_wready = !arb_owner && ram_wready;
+  assign ram_bar_bresp = ram_bresp;
+  assign ram_bar_bvalid = !arb_owner && ram_bvalid;
+  assign ram_bar_arready = !arb_owner && ram_arready;
+  assign ram_bar_rdata = ram_rdata[bar_rlane*64+:64];
+  assign ram_bar_rresp = ram_rresp;
+  assign ram_bar_rvalid = !arb_owner && ram_rvalid;
 
   assign dma_local_awready = arb_owner && ram_awready;
-  assign dma_local_wready  = arb_owner && ram_wready;
-  assign dma_local_bresp   = ram_bresp;
-  assign dma_local_bvalid  = arb_owner && ram_bvalid;
+  assign dma_local_wready = arb_owner && ram_wready;
+  assign dma_local_bresp = ram_bresp;
+  assign dma_local_bvalid = arb_owner && ram_bvalid;
   assign dma_local_arready = arb_owner && ram_arready;
-  assign dma_local_rdata   = ram_rdata;
-  assign dma_local_rlast   = ram_rlast;
-  assign dma_local_rresp   = ram_rresp;
-  assign dma_local_rvalid  = arb_owner && ram_rvalid;
+  assign dma_local_rdata = ram_rdata;
+  assign dma_local_rlast = ram_rlast;
+  assign dma_local_rresp = ram_rresp;
+  assign dma_local_rvalid = arb_owner && ram_rvalid;
 
   //=========================================================================
   // Local RAM (4KB) - AXI4 with burst support
   //=========================================================================
   axi_ram #(
-      .DEPTH (512),
+      .DEPTH (4096 / (DMA_DATA_W / 8)),
       .ADDR_W(12),
-      .DATA_W(64)
+      .DATA_W(DMA_DATA_W)
   ) u_ram (
       .clk,
       .rst_n(rst_n_ram),

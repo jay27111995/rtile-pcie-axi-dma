@@ -3,7 +3,8 @@ set -e
 cd "$(dirname "$0")"
 rm -rf obj_dir
 
-verilator --cc --exe --build --trace --top-module top \
+# DMA datapath width: DMA_W=64|128|256|512|1024 ./run.sh (default 512)
+verilator --cc --exe --build --trace --top-module top -GDMA_DATA_W=${DMA_W:-512} --unroll-count 256 \
     -Wno-fatal -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-CASEINCOMPLETE -Wno-WIDTHEXPAND -Wno-UNOPTFLAT \
     -I../rtl \
     ../rtl/rtile_pkg.sv \

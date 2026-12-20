@@ -1,6 +1,9 @@
 //-----------------------------------------------------------------------------
 // dma_engine_burst.sv - DMA controller with burst support
 //
+// AXI data width DW (64..1024) for the local and host ports; see "Wide
+// AXI beats" below. Chunks are counted in QWs (8 B) for any DW.
+//
 // Moves `length` bytes (1 .. 4096, byte-exact) between host memory and the
 // local RAM in chunks of up to burst_len beats (8 B each, default 64 =
 // 512 B). Each chunk is one host request (one MRd / MWr TLP of up to 512 B)
@@ -20,7 +23,8 @@
 //   0x10: host_addr  - 64-bit host memory address
 //   0x18: local_addr - 32-bit local RAM address
 //   0x20: length     - bytes to transfer
-//   0x28: burst_len  - chunk size in beats (1-64, default 64 = 512 B)
+//   0x28: burst_len  - chunk size in QWs of 8 B (1-64, default 64 = 512 B),
+//                      independent of the AXI width DW
 //   0x30: wb_addr    - 64-bit host address of the completion record
 //   0x38: wb_seq     - completed transfers (read-only, wraps)
 //
@@ -35,7 +39,8 @@
 module dma_engine
   import rtile_pkg::*;
 #(
-    parameter int DEFAULT_BURST_LEN = 64  // 64 beats = 512 bytes = one TLP
+    parameter int DEFAULT_BURST_LEN = 64,  // 64 QWs = 512 bytes = one TLP
+    parameter int DW = 64  // data width of the local and host AXI ports
 ) (
     input logic clk,
     input logic rst_n,
@@ -60,58 +65,60 @@ module dma_engine
     input  logic        s_axi_rready,
 
     // AXI4 Master - local RAM (with burst support)
-    output logic [31:0] m_local_awaddr,
-    output logic [ 7:0] m_local_awlen,
-    output logic [ 2:0] m_local_awsize,
-    output logic [ 1:0] m_local_awburst,
-    output logic        m_local_awvalid,
-    input  logic        m_local_awready,
-    output logic [63:0] m_local_wdata,
-    output logic [ 7:0] m_local_wstrb,
-    output logic        m_local_wlast,
-    output logic        m_local_wvalid,
-    input  logic        m_local_wready,
-    input  logic [ 1:0] m_local_bresp,
-    input  logic        m_local_bvalid,
-    output logic        m_local_bready,
-    output logic [31:0] m_local_araddr,
-    output logic [ 7:0] m_local_arlen,
-    output logic [ 2:0] m_local_arsize,
-    output logic [ 1:0] m_local_arburst,
-    output logic        m_local_arvalid,
-    input  logic        m_local_arready,
-    input  logic [63:0] m_local_rdata,
-    input  logic [ 1:0] m_local_rresp,
-    input  logic        m_local_rlast,
-    input  logic        m_local_rvalid,
-    output logic        m_local_rready,
+    output logic [    31:0] m_local_awaddr,
+    output logic [     7:0] m_local_awlen,
+    output logic [     2:0] m_local_awsize,
+    output logic [     1:0] m_local_awburst,
+    output logic            m_local_awvalid,
+    input  logic            m_local_awready,
+    output logic [  DW-1:0] m_local_wdata,
+    output logic [DW/8-1:0] m_local_wstrb,
+    output logic            m_local_wlast,
+    output logic            m_local_wvalid,
+    input  logic            m_local_wready,
+    input  logic [     1:0] m_local_bresp,
+    input  logic            m_local_bvalid,
+    output logic            m_local_bready,
+    output logic [    31:0] m_local_araddr,
+    output logic [     7:0] m_local_arlen,
+    output logic [     2:0] m_local_arsize,
+    output logic [     1:0] m_local_arburst,
+    output logic            m_local_arvalid,
+    input  logic            m_local_arready,
+    input  logic [  DW-1:0] m_local_rdata,
+    input  logic [     1:0] m_local_rresp,
+    input  logic            m_local_rlast,
+    input  logic            m_local_rvalid,
+    output logic            m_local_rready,
 
     // AXI4 Master - host memory (with burst support)
-    output logic [63:0] m_host_awaddr,
-    output logic [ 7:0] m_host_awlen,
-    output logic [ 2:0] m_host_awsize,
-    output logic [ 1:0] m_host_awburst,
-    output logic        m_host_awvalid,
-    input  logic        m_host_awready,
-    output logic [63:0] m_host_wdata,
-    output logic [ 7:0] m_host_wstrb,
-    output logic        m_host_wlast,
-    output logic        m_host_wvalid,
-    input  logic        m_host_wready,
-    input  logic [ 1:0] m_host_bresp,
-    input  logic        m_host_bvalid,
-    output logic        m_host_bready,
-    output logic [63:0] m_host_araddr,
-    output logic [ 7:0] m_host_arlen,
-    output logic [ 2:0] m_host_arsize,
-    output logic [ 1:0] m_host_arburst,
-    output logic        m_host_arvalid,
-    input  logic        m_host_arready,
-    input  logic [63:0] m_host_rdata,
-    input  logic [ 1:0] m_host_rresp,
-    input  logic        m_host_rlast,
-    input  logic        m_host_rvalid,
-    output logic        m_host_rready,
+    output logic [    63:0] m_host_awaddr,
+    output logic [     7:0] m_host_awlen,
+    output logic [     6:0] m_host_awuser,   // QWs of the write (exact length)
+    output logic [     2:0] m_host_awsize,
+    output logic [     1:0] m_host_awburst,
+    output logic            m_host_awvalid,
+    input  logic            m_host_awready,
+    output logic [  DW-1:0] m_host_wdata,
+    output logic [DW/8-1:0] m_host_wstrb,
+    output logic            m_host_wlast,
+    output logic            m_host_wvalid,
+    input  logic            m_host_wready,
+    input  logic [     1:0] m_host_bresp,
+    input  logic            m_host_bvalid,
+    output logic            m_host_bready,
+    output logic [    63:0] m_host_araddr,
+    output logic [     7:0] m_host_arlen,
+    output logic [     6:0] m_host_aruser,   // QWs of the read (exact length)
+    output logic [     2:0] m_host_arsize,
+    output logic [     1:0] m_host_arburst,
+    output logic            m_host_arvalid,
+    input  logic            m_host_arready,
+    input  logic [  DW-1:0] m_host_rdata,
+    input  logic [     1:0] m_host_rresp,
+    input  logic            m_host_rlast,
+    input  logic            m_host_rvalid,
+    output logic            m_host_rready,
 
     // Interrupt request
     output logic irq_req,
@@ -267,6 +274,10 @@ module dma_engine
   //=========================================================================
   logic [63:0] wb_awaddr, wb_wdata;
   logic wb_awvalid, wb_wvalid, wb_bready;
+  // The record is one QW: replicated on all lanes, strobes on its lane
+  localparam int Q = DW / 64;
+  wire [5:0] wb_lane = 6'((wb_awaddr >> 3) & (64'(Q) - 64'd1));
+  wire [DW/8-1:0] wb_strb = (DW / 8)'(8'hFF) << (wb_lane * 8);
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -321,8 +332,11 @@ module dma_engine
 
   // Host write port: C2H engine, or the record write while it is in flight
   // (the engines are idle then: busy blocks a new start)
-  logic [63:0] c2h_awaddr, c2h_wdata;
-  logic [7:0] c2h_awlen, c2h_wstrb;
+  logic [63:0] c2h_awaddr;
+  logic [DW-1:0] c2h_wdata;
+  logic [7:0] c2h_awlen;
+  logic [6:0] c2h_awuser;
+  logic [DW/8-1:0] c2h_wstrb;
   logic [2:0] c2h_awsize;
   logic [1:0] c2h_awburst;
   logic c2h_awvalid, c2h_wlast, c2h_wvalid, c2h_bready;
@@ -330,11 +344,12 @@ module dma_engine
 
   assign m_host_awaddr  = wb_sel ? wb_awaddr : c2h_awaddr;
   assign m_host_awlen   = wb_sel ? 8'd0 : c2h_awlen;
-  assign m_host_awsize  = wb_sel ? 3'd3 : c2h_awsize;
+  assign m_host_awuser  = wb_sel ? 7'd1 : c2h_awuser;
+  assign m_host_awsize  = c2h_awsize;  // DW/8 bytes per beat, also for the record
   assign m_host_awburst = wb_sel ? 2'b01 : c2h_awburst;
   assign m_host_awvalid = wb_sel ? wb_awvalid : c2h_awvalid;
-  assign m_host_wdata   = wb_sel ? wb_wdata : c2h_wdata;
-  assign m_host_wstrb   = wb_sel ? 8'hFF : c2h_wstrb;
+  assign m_host_wdata   = wb_sel ? {Q{wb_wdata}} : c2h_wdata;
+  assign m_host_wstrb   = wb_sel ? wb_strb : c2h_wstrb;
   assign m_host_wlast   = wb_sel ? 1'b1 : c2h_wlast;
   assign m_host_wvalid  = wb_sel ? wb_wvalid : c2h_wvalid;
   assign m_host_bready  = wb_sel ? wb_bready : c2h_bready;
@@ -356,7 +371,9 @@ module dma_engine
   //=========================================================================
   // H2C Engine with Burst Support
   //=========================================================================
-  dma_h2c u_h2c (
+  dma_h2c #(
+      .DW(DW)
+  ) u_h2c (
       .clk,
       .rst_n,
       .start(go && !dir && !misaligned),
@@ -370,6 +387,7 @@ module dma_engine
       // Host read (AXI4)
       .m_host_araddr,
       .m_host_arlen,
+      .m_host_aruser,
       .m_host_arsize,
       .m_host_arburst,
       .m_host_arvalid,
@@ -399,7 +417,9 @@ module dma_engine
   //=========================================================================
   // C2H Engine with Burst Support
   //=========================================================================
-  dma_c2h u_c2h (
+  dma_c2h #(
+      .DW(DW)
+  ) u_c2h (
       .clk,
       .rst_n,
       .start(go && dir && !misaligned),
@@ -425,6 +445,7 @@ module dma_engine
       // Host write (AXI4), muxed with the completion write-back
       .m_host_awaddr(c2h_awaddr),
       .m_host_awlen(c2h_awlen),
+      .m_host_awuser(c2h_awuser),
       .m_host_awsize(c2h_awsize),
       .m_host_awburst(c2h_awburst),
       .m_host_awvalid(c2h_awvalid),
@@ -450,36 +471,61 @@ endmodule
 // chunk = min(burst_len, beats left, beats to the next 4 KB host boundary,
 //             align64 && not 64 B aligned ? beats to the next 64 B boundary)
 //=============================================================================
+// Two halves, registered separately by the engines and combined one cycle
+// later (timing): lim_len = min(burst_len, QWs left), lim_addr = min(QWs to
+// the next 4 KB boundary, align64 ? QWs to the next 64 B boundary : 64).
+// chunk = min(lim_len, lim_addr).
 module dma_chunk (
     input  logic [63:0] cur_host,    // 8-byte aligned
     input  logic [29:0] beats_left,
     input  logic [ 7:0] burst_len,   // 1..64
     input  logic        align64,
-    output logic [ 6:0] chunk        // 1..64
+    output logic [ 6:0] lim_len,     // 1..64
+    output logic [ 6:0] lim_addr     // 1..64
 );
-  logic [9:0] to4k;  // beats to the next 4 KB boundary (1..512)
-  logic [3:0] to64;  // beats to the next 64 B boundary (1..8)
-  logic [6:0] lim;
+  logic [9:0] to4k;  // QWs to the next 4 KB boundary (1..512)
+  logic [3:0] to64;  // QWs to the next 64 B boundary (1..8)
   always_comb begin
     to4k = 10'd512 - {1'b0, cur_host[11:3]};
     to64 = 4'd8 - {1'b0, cur_host[5:3]};
-    lim  = (burst_len > 8'd64) ? 7'd64 : (burst_len == 8'd0) ? 7'd1 : burst_len[6:0];
-    if (beats_left < 30'(lim)) lim = beats_left[6:0];
-    if (to4k < 10'(lim)) lim = to4k[6:0];
-    if (align64 && cur_host[5:3] != 3'd0 && 7'(to64) < lim) lim = 7'(to64);
-    chunk = lim;
+    lim_len = (burst_len > 8'd64) ? 7'd64 : (burst_len == 8'd0) ? 7'd1 : burst_len[6:0];
+    if (beats_left < 30'(lim_len)) lim_len = beats_left[6:0];
+    lim_addr = (to4k < 10'd64) ? to4k[6:0] : 7'd64;
+    if (align64 && cur_host[5:3] != 3'd0 && 7'(to64) < lim_addr) lim_addr = 7'(to64);
   end
 endmodule
 
 
 //=============================================================================
+// Wide AXI beats (DW bits, Q = DW / 64 QWs per beat)
+//
+// A chunk is n QWs (1..64) at host QW address H and local QW address L
+// (H and L may sit in different lanes of a beat). Each side's burst starts
+// at its own address: lane j of beat k holds chunk QW p = k*Q + j - off,
+// off = (QW address) mod Q of that side. The engines keep the chunk in a
+// 64-entry QW buffer indexed by p:
+//   scatter (AXI R beats -> buffer): entry p takes lane (p + off) mod Q of
+//     beat (p + off) / Q, a fixed lane per entry for the whole burst
+//   gather (buffer -> AXI W beats): lane j of beat k reads entry
+//     gp[j] = k*Q + j - off; lanes outside 0 .. n-1 get strobe 0
+// Storage is source-aligned (bank = lane of the source beat, row = beat),
+// so the scatter writes whole rows. The gather reads one row per bank
+// (brow) and rotates banks to destination lanes (rsel), both set once per
+// burst; gp gives the chunk QW of each lane for the strobes (timing).
+// With DW = 64 (Q = 1) this is the v5 behaviour (off = 0, one QW a beat).
+// The exact QW count of each host request goes to the bridge on *user.
+//=============================================================================
+
+//=============================================================================
 // H2C Engine: Host → FPGA
 // Per chunk: one host read burst (one MRd), then one local write burst with
-// strobes on the transfer's first and last beat.
+// strobes on the transfer's first and last QW.
 //=============================================================================
 module dma_h2c
   import rtile_pkg::*;
-(
+#(
+    parameter int DW = 64
+) (
     input logic clk,
     input logic rst_n,
 
@@ -487,48 +533,61 @@ module dma_h2c
     input  logic [63:0] host_addr,
     input  logic [31:0] local_addr,
     input  logic [31:0] length,      // bytes
-    input  logic [ 7:0] burst_len,   // beats per chunk (1-64)
+    input  logic [ 7:0] burst_len,   // QWs per chunk (1-64)
     input  logic        align64,
     output logic        busy,
     output logic        done,
 
     // AXI4 Master - read from host
-    output logic [63:0] m_host_araddr,
-    output logic [ 7:0] m_host_arlen,
-    output logic [ 2:0] m_host_arsize,
-    output logic [ 1:0] m_host_arburst,
-    output logic        m_host_arvalid,
-    input  logic        m_host_arready,
-    input  logic [63:0] m_host_rdata,
-    input  logic [ 1:0] m_host_rresp,
-    input  logic        m_host_rlast,
-    input  logic        m_host_rvalid,
-    output logic        m_host_rready,
+    output logic [  63:0] m_host_araddr,
+    output logic [   7:0] m_host_arlen,
+    output logic [   6:0] m_host_aruser,   // QWs requested (exact length)
+    output logic [   2:0] m_host_arsize,
+    output logic [   1:0] m_host_arburst,
+    output logic          m_host_arvalid,
+    input  logic          m_host_arready,
+    input  logic [DW-1:0] m_host_rdata,
+    input  logic [   1:0] m_host_rresp,
+    input  logic          m_host_rlast,
+    input  logic          m_host_rvalid,
+    output logic          m_host_rready,
 
     // AXI4 Master - write to local
-    output logic [31:0] m_local_awaddr,
-    output logic [ 7:0] m_local_awlen,
-    output logic [ 2:0] m_local_awsize,
-    output logic [ 1:0] m_local_awburst,
-    output logic        m_local_awvalid,
-    input  logic        m_local_awready,
-    output logic [63:0] m_local_wdata,
-    output logic [ 7:0] m_local_wstrb,
-    output logic        m_local_wlast,
-    output logic        m_local_wvalid,
-    input  logic        m_local_wready,
-    input  logic [ 1:0] m_local_bresp,
-    input  logic        m_local_bvalid,
-    output logic        m_local_bready
+    output logic [    31:0] m_local_awaddr,
+    output logic [     7:0] m_local_awlen,
+    output logic [     2:0] m_local_awsize,
+    output logic [     1:0] m_local_awburst,
+    output logic            m_local_awvalid,
+    input  logic            m_local_awready,
+    output logic [  DW-1:0] m_local_wdata,
+    output logic [DW/8-1:0] m_local_wstrb,
+    output logic            m_local_wlast,
+    output logic            m_local_wvalid,
+    input  logic            m_local_wready,
+    input  logic [     1:0] m_local_bresp,
+    input  logic            m_local_bvalid,
+    output logic            m_local_bready
 );
 
-  logic [63:0] data_buf[64];
-  logic [5:0] buf_wr_ptr;
-  logic [6:0] buf_rd_ptr;
+  localparam int Q = DW / 64;
+  localparam int LQ = $clog2(Q);  // 0 for Q = 1
+
+  initial begin
+    if (DW < 64 || DW > 1024 || (DW & (DW - 1)) != 0) $error("dma_h2c: DW must be 64..1024");
+  end
+
+  // Chunk buffer stored source-aligned: QW q = (chunk QW) + (source lane
+  // offset) is bank q mod Q, row q / Q, so a source beat is one row
+  localparam int NR = (Q == 1) ? 64 : 64 / Q + 1;  // rows
+  localparam int LNR = $clog2(NR);
+  localparam int LQS = (LQ > 0) ? LQ : 1;  // width of a bank index
+  logic [63:0] bmem[Q][NR];
 
   typedef enum logic [3:0] {
     IDLE,
     CALC_BURST,
+    CALC_MIN,
+    CALC_BEATS,
     RD_ADDR,
     RD_DATA,
     WR_ADDR,
@@ -540,33 +599,84 @@ module dma_h2c
   state_e state;
   logic [63:0] cur_host;  // 8-byte aligned
   logic [31:0] cur_local;  // 8-byte aligned
-  logic [29:0] beats_left;
-  logic [6:0] chunk, chunk_next;
-  logic [6:0] beats_to_read;
+  logic [29:0] beats_left;  // QWs left in the transfer
+  logic [6:0] chunk;  // QWs in this chunk
+  logic [6:0] lim_len, lim_addr, lim_len_r, lim_addr_r;  // chunk limits
+  logic last_chunk;  // this chunk ends the transfer (registered)
   logic [7:0] first_strb, last_strb;
   logic first_pending;
+  logic [5:0] off_h, off_l;  // QW lane of the first QW, host / local side
+  logic [7:0] rbeat, wbeat;  // beat counters
+  logic [7:0] nb_h, nb_l;  // beats of the host / local burst - 1
+  logic signed [9:0] gp[Q];  // gather: chunk QW of each lane of the next beat
+  // Gather: lane j reads bank rsel[j]; bank b is read at row brow[b]
+  // (beat + bofs[b], bofs in -1..1); set once per burst (timing)
+  logic [LQS-1:0] rsel[Q];
+  logic signed [LNR+1:0] brow[Q];
+  logic signed [1:0] bofs[Q];
+  logic [63:0] bank_out[Q];
 
-  wire  last_chunk = (beats_left == 30'(chunk));
 
   dma_chunk u_chunk (
       .cur_host,
       .beats_left,
       .burst_len,
       .align64,
-      .chunk(chunk_next)
+      .lim_len,
+      .lim_addr
   );
 
   assign busy = (state != IDLE) && (state != DONE_STATE);
   assign done = (state == DONE_STATE);
 
-  assign m_host_arsize = 3'b011;  // 8 bytes per beat
+  assign m_host_arsize = 3'(LQ + 3);  // DW/8 bytes per beat
   assign m_host_arburst = 2'b01;  // INCR
-  assign m_local_awsize = 3'b011;
+  assign m_local_awsize = 3'(LQ + 3);
   assign m_local_awburst = 2'b01;
 
   // Transfer geometry from the start registers
   wire [32:0] span = {30'b0, host_addr[2:0]} + {1'b0, length} + 33'd7;
   wire [ 2:0] end_off = 3'(host_addr[2:0] + length[2:0]);  // (off + len) mod 8
+
+  // Lane of a QW address and beats - 1 of a burst of n QWs starting there
+  function automatic logic [5:0] lane_of(input logic [63:0] a);
+    return 6'((a >> 3) & (64'(Q) - 64'd1));
+  endfunction
+  function automatic logic [7:0] nbeats_m1(input logic [5:0] off, input logic [6:0] n);
+    return 8'(((9'(off) + 9'(n) + 9'(Q - 1)) >> LQ) - 9'd1);
+  endfunction
+
+  // Gather: local W beat from the buffer at gp
+  logic [  DW-1:0] g_data;
+  logic [DW/8-1:0] g_strb;
+  always_comb begin
+    for (int b = 0; b < Q; b++) bank_out[b] = bmem[b][brow[b][LNR-1:0]];
+    for (int j = 0; j < Q; j++) begin
+      logic signed [9:0] p;
+      p = gp[j];
+      g_data[j*64+:64] = bank_out[rsel[j]];
+      g_strb[j*8+:8] = (p >= 0 && p < 10'(chunk)) ?
+          dma_beat_strb(first_pending, last_chunk, p[6:0], chunk, first_strb, last_strb) : 8'h00;
+    end
+  end
+
+  // Bank rows: no reset (timing: brow is the block RAM read address; a
+  // reset there fans out to every RAM port). Loaded before the first gather.
+  wire brow_load = state == RD_DATA && m_host_rvalid && m_host_rready &&
+                   (m_host_rlast || rbeat == nb_h);
+  wire brow_inc = (state == WR_ADDR && m_local_awvalid && m_local_awready) ||
+                  (state == WR_DATA && m_local_wvalid && m_local_wready && !m_local_wlast);
+  always_ff @(posedge clk) begin
+    for (int b = 0; b < Q; b++)
+    if (brow_load) brow[b] <= (LNR + 2)'(bofs[b]);
+    else if (brow_inc) brow[b] <= brow[b] + 1'b1;
+  end
+
+  // Scatter: host R beat rbeat into the buffer
+  always_ff @(posedge clk) begin
+    if (state == RD_DATA && m_host_rvalid && m_host_rready)
+      for (int j = 0; j < Q; j++) bmem[j][rbeat[LNR-1:0]] <= m_host_rdata[j*64+:64];
+  end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -575,14 +685,26 @@ module dma_h2c
       cur_local <= 0;
       beats_left <= 0;
       chunk <= 0;
-      beats_to_read <= 0;
+      lim_len_r <= 0;
+      lim_addr_r <= 0;
+      last_chunk <= 0;
       first_strb <= 0;
       last_strb <= 0;
       first_pending <= 0;
-      buf_wr_ptr <= 0;
-      buf_rd_ptr <= 0;
+      off_h <= 0;
+      off_l <= 0;
+      rbeat <= 0;
+      wbeat <= 0;
+      nb_h <= 0;
+      nb_l <= 0;
+      for (int j = 0; j < Q; j++) gp[j] <= 10'(j);
+      for (int b = 0; b < Q; b++) begin
+        rsel[b] <= LQS'(b);
+        bofs[b] <= '0;
+      end
       m_host_araddr <= 0;
       m_host_arlen <= 0;
+      m_host_aruser <= 0;
       m_host_arvalid <= 0;
       m_host_rready <= 0;
       m_local_awaddr <= 0;
@@ -608,16 +730,44 @@ module dma_h2c
         end
 
         CALC_BURST: begin
-          chunk <= chunk_next;
-          beats_to_read <= chunk_next;
-          buf_wr_ptr <= 0;
+          lim_len_r <= lim_len;
+          lim_addr_r <= lim_addr;
+          state <= CALC_MIN;
+        end
+
+        CALC_MIN: begin
+          chunk <= (lim_len_r < lim_addr_r) ? lim_len_r : lim_addr_r;
+          off_h <= lane_of(cur_host);
+          off_l <= lane_of({32'b0, cur_local});
+          rbeat <= 0;
+          state <= CALC_BEATS;
+        end
+
+        CALC_BEATS: begin
+          // Beats of both bursts from the registered chunk (timing: not in
+          // the same cycle as the chunk limits)
+          nb_h <= nbeats_m1(off_h, chunk);
+          nb_l <= nbeats_m1(off_l, chunk);
+          last_chunk <= (beats_left == 30'(chunk));
+          // Gather tables, d = source lane offset - destination lane offset:
+          // lane j reads bank (j + d) mod Q; bank b is read by lane
+          // jb = (b - d) mod Q at row beat + floor((jb + d) / Q)
+          for (int j = 0; j < Q; j++)
+          rsel[j] <= LQS'((j + int'(off_h) - int'(off_l) + Q) & (Q - 1));
+          for (int b = 0; b < Q; b++) begin
+            int jb, tt;
+            jb = (b - int'(off_h) + int'(off_l) + Q) & (Q - 1);
+            tt = jb + int'(off_h) - int'(off_l);
+            bofs[b] <= (tt < 0) ? -2'sd1 : (tt >= Q) ? 2'sd1 : 2'sd0;
+          end
           state <= RD_ADDR;
         end
 
         RD_ADDR: begin
           // One host read per chunk (one MRd of up to 512 B)
           m_host_araddr  <= cur_host;
-          m_host_arlen   <= 8'(chunk) - 8'd1;
+          m_host_arlen   <= nb_h;
+          m_host_aruser  <= chunk;
           m_host_arvalid <= 1;
           if (m_host_arvalid && m_host_arready) begin
             m_host_arvalid <= 0;
@@ -628,12 +778,12 @@ module dma_h2c
 
         RD_DATA: begin
           if (m_host_rvalid && m_host_rready) begin
-            data_buf[buf_wr_ptr] <= m_host_rdata;
-            buf_wr_ptr <= buf_wr_ptr + 1;
-            beats_to_read <= beats_to_read - 1;
-            cur_host <= cur_host + 64'd8;
-            if (m_host_rlast || beats_to_read == 7'd1) begin
+            // Data goes to the buffer in the scatter block above
+            rbeat <= rbeat + 8'd1;
+            if (m_host_rlast || rbeat == nb_h) begin
               m_host_rready <= 0;
+              cur_host <= cur_host + {54'b0, chunk, 3'b000};
+              for (int j = 0; j < Q; j++) gp[j] <= 10'(j) - 10'(off_l);
               state <= WR_ADDR;
             end
           end
@@ -641,17 +791,16 @@ module dma_h2c
 
         WR_ADDR: begin
           m_local_awaddr  <= cur_local;
-          m_local_awlen   <= 8'(chunk) - 8'd1;
+          m_local_awlen   <= nb_l;
           m_local_awvalid <= 1;
           if (m_local_awvalid && m_local_awready) begin
             m_local_awvalid <= 0;
-            m_local_wdata <= data_buf[0];
-            m_local_wstrb <= dma_beat_strb(
-                first_pending, last_chunk, 7'd0, chunk, first_strb, last_strb
-            );
-            m_local_wvalid <= 1;
-            m_local_wlast <= (chunk == 7'd1);
-            buf_rd_ptr <= 7'd1;
+            m_local_wdata   <= g_data;
+            m_local_wstrb   <= g_strb;
+            m_local_wvalid  <= 1;
+            m_local_wlast   <= (nb_l == 8'd0);
+            for (int j = 0; j < Q; j++) gp[j] <= gp[j] + 10'(Q);
+            wbeat <= 8'd1;
             state <= WR_DATA;
           end
         end
@@ -665,12 +814,11 @@ module dma_h2c
               m_local_bready <= 1;
               state <= WR_RESP;
             end else begin
-              m_local_wdata <= data_buf[buf_rd_ptr[5:0]];
-              m_local_wstrb <= dma_beat_strb(
-                  1'b0, last_chunk, buf_rd_ptr, chunk, first_strb, last_strb
-              );
-              m_local_wlast <= (buf_rd_ptr == chunk - 7'd1);
-              buf_rd_ptr <= buf_rd_ptr + 7'd1;
+              m_local_wdata <= g_data;
+              m_local_wstrb <= g_strb;
+              m_local_wlast <= (wbeat == nb_l);
+              for (int j = 0; j < Q; j++) gp[j] <= gp[j] + 10'(Q);
+              wbeat <= wbeat + 8'd1;
             end
           end
         end
@@ -678,7 +826,6 @@ module dma_h2c
         WR_RESP: begin
           if (m_local_bvalid && m_local_bready) begin
             m_local_bready <= 0;
-            // cur_host was advanced per beat in RD_DATA
             cur_local <= cur_local + {22'b0, chunk, 3'b000};
             if (last_chunk) state <= DONE_STATE;
             else begin
@@ -701,11 +848,13 @@ endmodule
 //=============================================================================
 // C2H Engine: FPGA → Host
 // Per chunk: one local read burst, then one host write burst (one MWr TLP of
-// up to 512 B) with strobes on the transfer's first and last beat.
+// up to 512 B) with strobes on the transfer's first and last QW.
 //=============================================================================
 module dma_c2h
   import rtile_pkg::*;
-(
+#(
+    parameter int DW = 64
+) (
     input logic clk,
     input logic rst_n,
 
@@ -719,42 +868,55 @@ module dma_c2h
     output logic        done,
 
     // AXI4 Master - read from local
-    output logic [31:0] m_local_araddr,
-    output logic [ 7:0] m_local_arlen,
-    output logic [ 2:0] m_local_arsize,
-    output logic [ 1:0] m_local_arburst,
-    output logic        m_local_arvalid,
-    input  logic        m_local_arready,
-    input  logic [63:0] m_local_rdata,
-    input  logic [ 1:0] m_local_rresp,
-    input  logic        m_local_rlast,
-    input  logic        m_local_rvalid,
-    output logic        m_local_rready,
+    output logic [  31:0] m_local_araddr,
+    output logic [   7:0] m_local_arlen,
+    output logic [   2:0] m_local_arsize,
+    output logic [   1:0] m_local_arburst,
+    output logic          m_local_arvalid,
+    input  logic          m_local_arready,
+    input  logic [DW-1:0] m_local_rdata,
+    input  logic [   1:0] m_local_rresp,
+    input  logic          m_local_rlast,
+    input  logic          m_local_rvalid,
+    output logic          m_local_rready,
 
     // AXI4 Master - write to host
-    output logic [63:0] m_host_awaddr,
-    output logic [ 7:0] m_host_awlen,
-    output logic [ 2:0] m_host_awsize,
-    output logic [ 1:0] m_host_awburst,
-    output logic        m_host_awvalid,
-    input  logic        m_host_awready,
-    output logic [63:0] m_host_wdata,
-    output logic [ 7:0] m_host_wstrb,
-    output logic        m_host_wlast,
-    output logic        m_host_wvalid,
-    input  logic        m_host_wready,
-    input  logic [ 1:0] m_host_bresp,
-    input  logic        m_host_bvalid,
-    output logic        m_host_bready
+    output logic [    63:0] m_host_awaddr,
+    output logic [     7:0] m_host_awlen,
+    output logic [     6:0] m_host_awuser,   // QWs written (exact length)
+    output logic [     2:0] m_host_awsize,
+    output logic [     1:0] m_host_awburst,
+    output logic            m_host_awvalid,
+    input  logic            m_host_awready,
+    output logic [  DW-1:0] m_host_wdata,
+    output logic [DW/8-1:0] m_host_wstrb,
+    output logic            m_host_wlast,
+    output logic            m_host_wvalid,
+    input  logic            m_host_wready,
+    input  logic [     1:0] m_host_bresp,
+    input  logic            m_host_bvalid,
+    output logic            m_host_bready
 );
 
-  logic [63:0] data_buf[64];
-  logic [5:0] buf_wr_ptr;
-  logic [6:0] buf_rd_ptr;
+  localparam int Q = DW / 64;
+  localparam int LQ = $clog2(Q);
+
+  initial begin
+    if (DW < 64 || DW > 1024 || (DW & (DW - 1)) != 0) $error("dma_c2h: DW must be 64..1024");
+  end
+
+  // Chunk buffer stored source-aligned: QW q = (chunk QW) + (source lane
+  // offset) is bank q mod Q, row q / Q, so a source beat is one row
+  localparam int NR = (Q == 1) ? 64 : 64 / Q + 1;  // rows
+  localparam int LNR = $clog2(NR);
+  localparam int LQS = (LQ > 0) ? LQ : 1;  // width of a bank index
+  logic [63:0] bmem[Q][NR];
 
   typedef enum logic [3:0] {
     IDLE,
     CALC_BURST,
+    CALC_MIN,
+    CALC_BEATS,
     RD_ADDR,
     RD_DATA,
     WR_ADDR,
@@ -766,32 +928,83 @@ module dma_c2h
   state_e state;
   logic [63:0] cur_host;  // 8-byte aligned
   logic [31:0] cur_local;  // 8-byte aligned
-  logic [29:0] beats_left;
-  logic [6:0] chunk, chunk_next;
-  logic [6:0] beats_to_read;
+  logic [29:0] beats_left;  // QWs left in the transfer
+  logic [6:0] chunk;  // QWs in this chunk
+  logic [6:0] lim_len, lim_addr, lim_len_r, lim_addr_r;  // chunk limits
+  logic last_chunk;  // this chunk ends the transfer (registered)
   logic [7:0] first_strb, last_strb;
   logic first_pending;
+  logic [5:0] off_h, off_l;
+  logic [7:0] rbeat, wbeat;
+  logic [7:0] nb_h, nb_l;
+  logic signed [9:0] gp[Q];
+  // Gather: lane j reads bank rsel[j]; bank b is read at row brow[b]
+  // (beat + bofs[b], bofs in -1..1); set once per burst (timing)
+  logic [LQS-1:0] rsel[Q];
+  logic signed [LNR+1:0] brow[Q];
+  logic signed [1:0] bofs[Q];
+  logic [63:0] bank_out[Q];
 
-  wire  last_chunk = (beats_left == 30'(chunk));
 
   dma_chunk u_chunk (
       .cur_host,
       .beats_left,
       .burst_len,
       .align64,
-      .chunk(chunk_next)
+      .lim_len,
+      .lim_addr
   );
 
   assign busy = (state != IDLE) && (state != DONE_STATE);
   assign done = (state == DONE_STATE);
 
-  assign m_local_arsize = 3'b011;
+  assign m_local_arsize = 3'(LQ + 3);
   assign m_local_arburst = 2'b01;
-  assign m_host_awsize = 3'b011;
+  assign m_host_awsize = 3'(LQ + 3);
   assign m_host_awburst = 2'b01;
 
   wire [32:0] span = {30'b0, host_addr[2:0]} + {1'b0, length} + 33'd7;
   wire [ 2:0] end_off = 3'(host_addr[2:0] + length[2:0]);
+
+  function automatic logic [5:0] lane_of(input logic [63:0] a);
+    return 6'((a >> 3) & (64'(Q) - 64'd1));
+  endfunction
+  function automatic logic [7:0] nbeats_m1(input logic [5:0] off, input logic [6:0] n);
+    return 8'(((9'(off) + 9'(n) + 9'(Q - 1)) >> LQ) - 9'd1);
+  endfunction
+
+  // Gather: host W beat from the buffer at gp
+  logic [  DW-1:0] g_data;
+  logic [DW/8-1:0] g_strb;
+  always_comb begin
+    for (int b = 0; b < Q; b++) bank_out[b] = bmem[b][brow[b][LNR-1:0]];
+    for (int j = 0; j < Q; j++) begin
+      logic signed [9:0] p;
+      p = gp[j];
+      g_data[j*64+:64] = bank_out[rsel[j]];
+      g_strb[j*8+:8] = (p >= 0 && p < 10'(chunk)) ?
+          dma_beat_strb(first_pending, last_chunk, p[6:0], chunk, first_strb, last_strb) : 8'h00;
+    end
+  end
+
+  // Bank rows: no reset (timing: brow is the block RAM read address; a
+  // reset there fans out to every RAM port). Loaded before the first gather.
+  wire brow_load = state == RD_DATA && m_local_rvalid && m_local_rready &&
+                   (m_local_rlast || rbeat == nb_l);
+  wire brow_inc = state == WR_DATA_BURST &&
+                  (((!m_host_awvalid || m_host_awready) && !m_host_wvalid && wbeat == 8'd0) ||
+                   (m_host_wvalid && m_host_wready && !m_host_wlast));
+  always_ff @(posedge clk) begin
+    for (int b = 0; b < Q; b++)
+    if (brow_load) brow[b] <= (LNR + 2)'(bofs[b]);
+    else if (brow_inc) brow[b] <= brow[b] + 1'b1;
+  end
+
+  // Scatter: local R beat rbeat into the buffer
+  always_ff @(posedge clk) begin
+    if (state == RD_DATA && m_local_rvalid && m_local_rready)
+      for (int j = 0; j < Q; j++) bmem[j][rbeat[LNR-1:0]] <= m_local_rdata[j*64+:64];
+  end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -800,18 +1013,30 @@ module dma_c2h
       cur_local <= 0;
       beats_left <= 0;
       chunk <= 0;
-      beats_to_read <= 0;
+      lim_len_r <= 0;
+      lim_addr_r <= 0;
+      last_chunk <= 0;
       first_strb <= 0;
       last_strb <= 0;
       first_pending <= 0;
-      buf_wr_ptr <= 0;
-      buf_rd_ptr <= 0;
+      off_h <= 0;
+      off_l <= 0;
+      rbeat <= 0;
+      wbeat <= 0;
+      nb_h <= 0;
+      nb_l <= 0;
+      for (int j = 0; j < Q; j++) gp[j] <= 10'(j);
+      for (int b = 0; b < Q; b++) begin
+        rsel[b] <= LQS'(b);
+        bofs[b] <= '0;
+      end
       m_local_araddr <= 0;
       m_local_arlen <= 0;
       m_local_arvalid <= 0;
       m_local_rready <= 0;
       m_host_awaddr <= 0;
       m_host_awlen <= 0;
+      m_host_awuser <= 0;
       m_host_awvalid <= 0;
       m_host_wdata <= 0;
       m_host_wstrb <= 0;
@@ -833,15 +1058,42 @@ module dma_c2h
         end
 
         CALC_BURST: begin
-          chunk <= chunk_next;
-          beats_to_read <= chunk_next;
-          buf_wr_ptr <= 0;
+          lim_len_r <= lim_len;
+          lim_addr_r <= lim_addr;
+          state <= CALC_MIN;
+        end
+
+        CALC_MIN: begin
+          chunk <= (lim_len_r < lim_addr_r) ? lim_len_r : lim_addr_r;
+          off_h <= lane_of(cur_host);
+          off_l <= lane_of({32'b0, cur_local});
+          rbeat <= 0;
+          state <= CALC_BEATS;
+        end
+
+        CALC_BEATS: begin
+          // Beats of both bursts from the registered chunk (timing: not in
+          // the same cycle as the chunk limits)
+          nb_h <= nbeats_m1(off_h, chunk);
+          nb_l <= nbeats_m1(off_l, chunk);
+          last_chunk <= (beats_left == 30'(chunk));
+          // Gather tables, d = source lane offset - destination lane offset:
+          // lane j reads bank (j + d) mod Q; bank b is read by lane
+          // jb = (b - d) mod Q at row beat + floor((jb + d) / Q)
+          for (int j = 0; j < Q; j++)
+          rsel[j] <= LQS'((j + int'(off_l) - int'(off_h) + Q) & (Q - 1));
+          for (int b = 0; b < Q; b++) begin
+            int jb, tt;
+            jb = (b - int'(off_l) + int'(off_h) + Q) & (Q - 1);
+            tt = jb + int'(off_l) - int'(off_h);
+            bofs[b] <= (tt < 0) ? -2'sd1 : (tt >= Q) ? 2'sd1 : 2'sd0;
+          end
           state <= RD_ADDR;
         end
 
         RD_ADDR: begin
           m_local_araddr  <= cur_local;
-          m_local_arlen   <= 8'(chunk) - 8'd1;
+          m_local_arlen   <= nb_l;
           m_local_arvalid <= 1;
           if (m_local_arvalid && m_local_arready) begin
             m_local_arvalid <= 0;
@@ -852,11 +1104,10 @@ module dma_c2h
 
         RD_DATA: begin
           if (m_local_rvalid && m_local_rready) begin
-            data_buf[buf_wr_ptr] <= m_local_rdata;
-            buf_wr_ptr <= buf_wr_ptr + 1;
-            beats_to_read <= beats_to_read - 1;
-            if (m_local_rlast || beats_to_read == 7'd1) begin
+            rbeat <= rbeat + 8'd1;
+            if (m_local_rlast || rbeat == nb_l) begin
               m_local_rready <= 0;
+              for (int j = 0; j < Q; j++) gp[j] <= 10'(j) - 10'(off_h);
               state <= WR_ADDR;
             end
           end
@@ -865,9 +1116,10 @@ module dma_c2h
         WR_ADDR: begin
           // One host write burst per chunk = one MWr TLP
           m_host_awaddr  <= cur_host;
-          m_host_awlen   <= 8'(chunk) - 8'd1;
+          m_host_awlen   <= nb_h;
+          m_host_awuser  <= chunk;
           m_host_awvalid <= 1;
-          buf_rd_ptr     <= 7'd0;
+          wbeat          <= 8'd0;
           state          <= WR_DATA_BURST;
         end
 
@@ -875,15 +1127,13 @@ module dma_c2h
           // AW first, then the W beats (the bridge registers AW before W)
           if (m_host_awvalid && m_host_awready) m_host_awvalid <= 0;
 
-          if (!m_host_awvalid || m_host_awready) begin
-            if (!m_host_wvalid) begin
-              m_host_wdata <= data_buf[buf_rd_ptr[5:0]];
-              m_host_wstrb <= dma_beat_strb(
-                  first_pending, last_chunk, buf_rd_ptr, chunk, first_strb, last_strb
-              );
-              m_host_wvalid <= 1;
-              m_host_wlast <= (buf_rd_ptr == chunk - 7'd1);
-            end
+          if ((!m_host_awvalid || m_host_awready) && !m_host_wvalid && wbeat == 8'd0) begin
+            m_host_wdata  <= g_data;
+            m_host_wstrb  <= g_strb;
+            m_host_wvalid <= 1;
+            m_host_wlast  <= (nb_h == 8'd0);
+            for (int j = 0; j < Q; j++) gp[j] <= gp[j] + 10'(Q);
+            wbeat <= 8'd1;
           end
 
           if (m_host_wvalid && m_host_wready) begin
@@ -894,13 +1144,12 @@ module dma_c2h
               m_host_bready <= 1;
               state <= WR_RESP;
             end else begin
-              m_host_wdata <= data_buf[buf_rd_ptr[5:0]+6'd1];
-              m_host_wstrb <= dma_beat_strb(
-                  1'b0, last_chunk, buf_rd_ptr + 7'd1, chunk, first_strb, last_strb
-              );
-              m_host_wlast <= (buf_rd_ptr + 7'd1 == chunk - 7'd1);
+              m_host_wdata <= g_data;
+              m_host_wstrb <= g_strb;
+              m_host_wlast <= (wbeat == nb_h);
+              for (int j = 0; j < Q; j++) gp[j] <= gp[j] + 10'(Q);
+              wbeat <= wbeat + 8'd1;
             end
-            buf_rd_ptr <= buf_rd_ptr + 7'd1;
           end
         end
 
