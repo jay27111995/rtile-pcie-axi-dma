@@ -1555,7 +1555,8 @@ test13:
         cpl_policy = pol;
         for (int q : {8, 24, 40}) {
           std::string why;
-          bool r = xfer(false, 0x1B0001000ULL + q + 3, 0x1100 + q + 3, 777, 0, why);
+          bool r =
+              xfer(false, 0x1B0001000ULL + q + 3, 0x1100 + q + 3, 777, 0, why);
           r &= check_tlps("split, unaligned start");
           if (!r)
             printf("    policy %d start +%d: %s\n", pol, q + 3, why.c_str());
@@ -1754,6 +1755,61 @@ test13:
         pass++;
       } else {
         printf("  [X] FAIL (%s)\n", why.c_str());
+        fail++;
+      }
+    }
+    // Test 31: host and local in different lanes of a wide AXI beat (the
+    // DMA datapath width DMA_DATA_W: with 512 bits a beat is 8 QWs), and a
+    // write-back record in every lane
+    printf("Test 31: host / local lane combinations, write-back lanes\n");
+    {
+      bool ok = true;
+      int runs = 0;
+      std::string why;
+      const uint32_t lens[] = {1, 9, 64, 200, 513, 1000};
+      for (int hq = 0; hq < 8 && ok; hq++)
+        for (int lq = 0; lq < 8 && ok; lq++) {
+          uint32_t b = ((hq + lq) & 1) ? 3 : 0; // same byte offset both sides
+          uint32_t len = lens[(hq * 8 + lq) % 6];
+          bool c2h = ((hq * 8 + lq) / 6) & 1;
+          uint64_t h = 0x1E0000000ULL + 0x100 + 8 * hq + b;
+          uint32_t l = 0x1200 + 8 * lq + b;
+          bool r = xfer(c2h, h, l, len, 0, why);
+          r &= check_tlps("lanes");
+          runs++;
+          if (!r)
+            printf("    host lane %d local lane %d +%u, %u B %s: %s\n", hq, lq,
+                   b, len, c2h ? "C2H" : "H2C", why.c_str());
+          ok &= r;
+        }
+      // Write-back record at QW lane 0..7 of a 64 B block
+      for (int q = 0; q < 8 && ok; q++) {
+        const uint64_t WB = 0x1E0004000ULL + 8 * q;
+        send_mwr(0x0030, WB);
+        for (int i = 0; i < 5; i++)
+          tick();
+        for (int k = 0; k < 8; k++)
+          host_mem[0x1E0004000ULL + 8 * k] = 0x5A5A5A5A5A5A5A5AULL;
+        bool r = xfer(true, 0x1E0000000ULL, 0x1000, 64, 0x8, why); // wb_en
+        for (int k = 0; k < 8; k++) {
+          uint64_t v = host_mem[0x1E0004000ULL + 8 * k];
+          if (k == q)
+            r &= (v & 0x7) == 0x3 && (v >> 32) != 0; // C2H, done, seq
+          else
+            r &= v == 0x5A5A5A5A5A5A5A5AULL; // neighbours untouched
+        }
+        if (!r)
+          printf("    record lane %d: %s\n", q, why.c_str());
+        ok &= r && check_tlps("wb lanes");
+      }
+      send_mwr(0x0030, 0);
+      for (int i = 0; i < 5; i++)
+        tick();
+      if (ok) {
+        printf("  [OK] PASS (%d transfers, records in all 8 lanes)\n", runs);
+        pass++;
+      } else {
+        printf("  [X] FAIL\n");
         fail++;
       }
     }
