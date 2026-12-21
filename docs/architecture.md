@@ -54,7 +54,8 @@ flowchart LR
 | 0x4000 - 0x5FFF | AXI Slave Sniffer | 128-entry BAR access trace       |
 | 0x6000 - 0x7FFF | AXI Master Sniffer| 256-entry DMA trace              |
 | 0x8000 - 0x8FFF | MSI-X             | Table 0x8000 (4 x 16 B), PBA 0x8800 |
-| 0x9000 - 0xFFFF | Unmapped          | Reads 0, writes ignored          |
+| 0x9000 - 0x9FFF | DDR4 test         | DDR4 bring-up test ([DDR4](ddr.md)) |
+| 0xA000 - 0xFFFF | Unmapped          | Reads 0, writes ignored          |
 
 Decode uses address bits [15:12]; the 4 MB BAR repeats every 64 KB.
 

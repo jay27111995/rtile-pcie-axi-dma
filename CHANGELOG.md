@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased - DDR4 bring-up
+
+**On-board DDR4 channel 0 (8 GB) reached through the EMIF hard PHY in
+PHY-only mode; calibration and all 8 GB hardware-verified on build 0x32
+(512-bit, timing met). See [DDR4](docs/ddr.md).**
+
+- `rtl/ddr_test.sv`: BAR0 0x9000 test block. Fixed command sequence per
+  64 B burst (ACT, RD / WR, PRE) on the AFI, refresh every 7.5 us,
+  single-burst write / read, pattern test with error count, first failing
+  burst, cycles and afi_clk frequency. BAR requests registered first
+  (timing: the block sits by the EMIF).
+- EMIF PHY-only + calibration IP (`fpga/ip/ddr/`, from the board preset,
+  read DBI off) in `axi_bridge_hw`, `ddr4` pins exported from the system,
+  pins from the board example, clock-crossing cuts in `fpga/ddr_test.sdc`.
+- `dump_debug <dev> ddr status | rw | read | sweep | test`.
+- `tb_ddr`: AFI PHY + DDR4 device model with timing checks (28 checks;
+  mutations caught). `tb_rtile` test 18 uses 0xA000 as unmapped.
+- Build 0x32: setup +2 ps (core) / +474 ps (afi_clk). Hardware: existing
+  checks pass, calibration OK, `ddr sweep` (16 row bits, as the preset),
+  8 GB x 3 seeds with 0 errors.
+  - **SOF:** `pcie-bridge-revid-0x32-w512-git-v1.0-79-g037d86b-dirty-md5-66e66e187ed7004abb2f4db132bd8cef.sof`
+
 ## v5.0 - unreleased (512 B TLPs, TX credit checks, configurable DMA width)
 
 **512 B TLPs and TX credit checks hardware-verified on build 0x21.

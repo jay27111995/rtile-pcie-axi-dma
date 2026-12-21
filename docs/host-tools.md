@@ -34,6 +34,10 @@ The primary debugging tool with sniffer control and trace display.
 | `test`    | Self-test with trace capture             |
 | `latency` | Measure read/write latencies             |
 | `msix`    | Show MSI-X table and PBA (read-only)     |
+| `ddr status` | DDR4: PLL, calibration, afi_clk frequency ([DDR4](ddr.md)) |
+| `ddr rw A [v]` / `ddr read A` | DDR4: one 64 B burst at register address A |
+| `ddr sweep` | DDR4: unique data per bank group / bank / row (aliasing) |
+| `ddr test [start] [count] [seed]` | DDR4: pattern write + read-back, up to 8 GB |
 
 ### Examples
 

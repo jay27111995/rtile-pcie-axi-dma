@@ -56,6 +56,7 @@ sudo ./dma_test 0000:b1:00.0 h2c 64
 | [Performance](docs/performance.md) | Measurements, analysis, optimization roadmap |
 | [DMA Datapath Width](docs/axi-width.md) | Configurable AXI width of the DMA datapath (64-1024 bits) |
 | [Variable-Length TLPs](docs/variable-tlp.md) | TLP sizing rules (PCIe 6.0, R-Tile), design notes and status |
+| [DDR4](docs/ddr.md) | On-board DDR4: bring-up test (hardware-verified), controller plan |
 | [Dev Guide](docs/dev-guide.md) | Development workflow and known issues |
 
 ## Project Structure
@@ -78,6 +79,7 @@ sudo ./dma_test 0000:b1:00.0 h2c 64
 | 0x4000-0x5FFF | AXI Slave Sniffer | 128-entry BAR access trace       |
 | 0x6000-0x7FFF | AXI Master Sniffer| 256-entry DMA trace              |
 | 0x8000-0x8FFF | MSI-X             | Table (0x8000) + PBA (0x8800)    |
+| 0x9000-0x9FFF | DDR4 test         | DDR4 bring-up test ([DDR4](docs/ddr.md)) |
 
 ## Test Status
 

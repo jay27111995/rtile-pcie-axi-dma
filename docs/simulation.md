@@ -70,6 +70,20 @@ Test 10 programs MSI-X vector 0 with 32-bit writes like Linux, runs a C2H DMA
 and checks the message (3DW header, Length 1, BE F/0, address/data) arrives
 after every data MWr.
 
+### DDR4 Test Unit Test
+
+```bash
+./run_ddr.sh
+```
+
+28 checks against an AFI-level model of the EMIF PHY and a DDR4 device
+(`tb_ddr.cpp`): calibration handover, single bursts at corner addresses,
+pattern test with refresh, error reporting (corrupted burst, wrong seed,
+read timeout), the afi_clk frequency register, and every command against
+the DDR4 timing rules (tRCD, tRP, tRAS, tRC, tRRD, tRTP, write recovery,
+tRFC, refresh interval) and the AFI write / read timing. Core 2 ns and
+afi 3 ns clocks.
+
 ### MSI-X Table Unit Test
 
 ```bash

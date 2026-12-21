@@ -11,6 +11,7 @@ rtl/
 ├── pcie_sniffer.sv     # PCIe TLP trace capture (128 entries)
 ├── axi_sniffer.sv      # AXI transaction trace capture (128/256 entries)
 ├── msix_table.sv       # MSI-X table and PBA
+├── ddr_test.sv         # DDR4 bring-up test on the EMIF PHY (AFI)
 ├── rx_seg_fifo.sv      # R-Tile RX: 4 segments in, one segment beat out
 ├── tx_rl_adapter.sv    # R-Tile TX: readyLatency, one TLP across st0..st3
 ├── rtile_crdt.sv       # R-Tile credit manager (RX grant, TX credit check)
@@ -30,7 +31,8 @@ Instantiates all modules and implements address decoding.
 | 0x4000 - 0x5FFF | AXI Slave Sniffer  |
 | 0x6000 - 0x7FFF | AXI Master Sniffer |
 | 0x8000 - 0x8FFF | MSI-X Table / PBA  |
-| 0x9000 - 0xFFFF | Unmapped (reads 0) |
+| 0x9000 - 0x9FFF | DDR4 bring-up test |
+| 0xA000 - 0xFFFF | Unmapped (reads 0) |
 
 **Global Timestamp:**
 - 32-bit counter, increments every clock cycle
@@ -110,6 +112,16 @@ MSI-X Table + Pending Bit Array per PCIe Base Spec 6.8.2, 4 vectors.
   4096 = 0x8000, 4352 = 0x8800 (byte values put them at 0x40000/0x44000).
   Check with `lspci -vv`: `Vector table: BAR=0 offset=00008000`,
   `PBA: BAR=0 offset=00008800`. `dma_test` refuses to enable MSI-X otherwise.
+
+## ddr_test.sv - DDR4 Bring-up Test
+
+Test block for the on-board DDR4 channel 0 through the EMIF hard PHY in
+PHY-only mode (AFI, quarter rate, 333 MHz; [DDR4](ddr.md)). Registers on
+the core clock, sequencer on `afi_clk`: one 64 B burst at a time (ACT,
+RD / WR, PRE), refresh every 7.5 us, single-burst write / read and a
+pattern test over any range of the 8 GB. Register map in the file header.
+The EMIF and calibration IP are instantiated in `fpga/axi_bridge_hw.sv`
+(not in Verilator: the AFI inputs read 0).
 
 ## dma_engine.sv - DMA Controller
 
