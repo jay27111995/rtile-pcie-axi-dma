@@ -1124,6 +1124,7 @@ test13:
   }
 
   // Test 18: Address decode - 0x8000 no longer aliases DMA, unmapped reads 0
+  //          (0x9000 is the DDR test block, 0xA000 is unmapped)
   printf("Test 18: Address decode (MSI-X region, unmapped space)\n");
   {
     bool ok = true;
@@ -1133,16 +1134,19 @@ test13:
     send_mwr(0x8010, 0xFFFFFFFF00000000ULL); // table[1] addr, not DMA
     for (int i = 0; i < 10; i++)
       tick();
-    send_mwr(0x9000, 0xDEADDEADDEADDEADULL); // unmapped: ignored
+    send_mwr(0xA000, 0xDEADDEADDEADDEADULL); // unmapped: ignored
     for (int i = 0; i < 10; i++)
       tick();
     uint64_t q = 0;
     send_mrd(0x0010, 0x67);
     ok &= wait_cpld_any(0x67, &q) && q == 0x1122334455667788ULL;
-    send_mrd(0x9000, 0x68);
+    send_mrd(0xA000, 0x68);
     ok &= wait_cpld_any(0x68, &q) && q == 0;
     send_mrd(0xF008, 0x69);
     ok &= wait_cpld_any(0x69, &q) && q == 0;
+    // 0x9000: DDR test STATUS, 0 without an EMIF (not calibrated, idle)
+    send_mrd(0x9000, 0x6A);
+    ok &= wait_cpld_any(0x6A, &q) && q == 0;
     if (ok) {
       printf("  [OK] PASS\n");
       pass++;
