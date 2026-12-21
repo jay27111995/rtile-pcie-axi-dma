@@ -8,6 +8,7 @@
 //   0x4000-0x5FFF: AXI Slave Sniffer (128-entry, BAR access)
 //   0x6000-0x7FFF: AXI Master Sniffer (256-entry, DMA to host)
 //   0x8000-0x8FFF: MSI-X Table (0x8000) + PBA (0x8800)
+//   0x9000-0x9FFF: DDR4 bring-up test (ddr_test, docs/ddr.md)
 //   (decoded on address bits [15:12]; the 4 MB BAR aliases every 64 KB)
 //
 // All sniffers share a global timestamp for event correlation.
@@ -60,7 +61,35 @@ module top
     input  logic [11:0] tx_dcrdt_update_cnt,
 
     input logic       link_up,
-    input logic [5:0] ltssm_state
+    input logic [5:0] ltssm_state,
+
+    // DDR4 bring-up (ddr_test, BAR0 0x9000): EMIF status and AFI of the
+    // PHY-only EMIF in axi_bridge_hw (0 in simulation without the EMIF)
+    input  logic         ddr_pll_locked,
+    input  logic         ddr_local_reset_done,
+    input  logic         ddr_local_cal_success,
+    input  logic         ddr_local_cal_fail,
+    input  logic         afi_clk,
+    input  logic         afi_reset_n,
+    input  logic         afi_cal_success,
+    input  logic         afi_cal_fail,
+    input  logic [  5:0] afi_wlat,
+    output logic         afi_cal_req,
+    output logic [ 67:0] afi_addr,
+    output logic [  7:0] afi_ba,
+    output logic [  7:0] afi_bg,
+    output logic [  3:0] afi_cke,
+    output logic [  3:0] afi_cs_n,
+    output logic [  3:0] afi_act_n,
+    output logic [  3:0] afi_odt,
+    output logic [  3:0] afi_rst_n,
+    output logic [ 71:0] afi_dm_n,
+    output logic [  3:0] afi_dqs_burst,
+    output logic [  3:0] afi_wdata_valid,
+    output logic [575:0] afi_wdata,
+    output logic [  3:0] afi_rdata_en_full,
+    input  logic [575:0] afi_rdata,
+    input  logic [  3:0] afi_rdata_valid
 );
 
   //=========================================================================
@@ -298,7 +327,8 @@ module top
   // 0x4000-0x5FFF: AXI Slave Sniffer (8KB, 128 entries)
   // 0x6000-0x7FFF: AXI Master Sniffer (8KB, 256 entries)
   // 0x8000-0x8FFF: MSI-X Table + PBA (own 4KB page, as the spec recommends)
-  // 0x9000-0xFFFF: unmapped (reads 0, writes ignored)
+  // 0x9000-0x9FFF: DDR4 bring-up test
+  // 0xA000-0xFFFF: unmapped (reads 0, writes ignored)
   //=========================================================================
   wire wr_to_dma = brg_awaddr[15:12] == 4'b0000;  // 0x0xxx
   wire wr_to_ram = brg_awaddr[15:12] == 4'b0001;  // 0x1xxx
@@ -306,6 +336,7 @@ module top
   wire wr_to_axi_slv = brg_awaddr[15:13] == 3'b010;  // 0x4xxx-0x5xxx
   wire wr_to_axi_mst = brg_awaddr[15:13] == 3'b011;  // 0x6xxx-0x7xxx
   wire wr_to_msix = brg_awaddr[15:12] == 4'b1000;  // 0x8xxx
+  wire wr_to_ddr = brg_awaddr[15:12] == 4'b1001;  // 0x9xxx
 
   wire rd_to_dma = brg_araddr[15:12] == 4'b0000;  // 0x0xxx
   wire rd_to_ram = brg_araddr[15:12] == 4'b0001;  // 0x1xxx
@@ -313,6 +344,7 @@ module top
   wire rd_to_axi_slv = brg_araddr[15:13] == 3'b010;  // 0x4xxx-0x5xxx
   wire rd_to_axi_mst = brg_araddr[15:13] == 3'b011;  // 0x6xxx-0x7xxx
   wire rd_to_msix = brg_araddr[15:12] == 4'b1000;  // 0x8xxx
+  wire rd_to_ddr = brg_araddr[15:12] == 4'b1001;  // 0x9xxx
 
   //=========================================================================
   // PCIe Sniffer - 0x2000-0x3FFF (128 entries)
@@ -506,12 +538,12 @@ module top
   logic [63:0] msix_rdata;
   logic [1:0] msix_bresp, msix_rresp;
 
-  // Unmapped space (0x9000-0xFFFF): accept and complete with zero data so
+  // Unmapped space (0xA000-0xFFFF): accept and complete with zero data so
   // a stray host access cannot stall the bridge.
   wire unmapped_wr = !(wr_to_dma || wr_to_ram || wr_to_pcie_snf || wr_to_axi_slv ||
-                       wr_to_axi_mst || wr_to_msix);
+                       wr_to_axi_mst || wr_to_msix || wr_to_ddr);
   wire unmapped_rd = !(rd_to_dma || rd_to_ram || rd_to_pcie_snf || rd_to_axi_slv ||
-                       rd_to_axi_mst || rd_to_msix);
+                       rd_to_axi_mst || rd_to_msix || rd_to_ddr);
   logic unmapped_bvalid, unmapped_rvalid;
 
   always_ff @(posedge clk or negedge rst_n_core) begin
@@ -558,6 +590,61 @@ module top
   );
 
   //=========================================================================
+  // DDR4 bring-up test - 0x9000-0x9FFF (docs/ddr.md)
+  //=========================================================================
+  logic ddr_awready, ddr_wready, ddr_bvalid;
+  logic ddr_arready, ddr_rvalid;
+  logic [63:0] ddr_rdata;
+  logic [1:0] ddr_bresp, ddr_rresp;
+
+  ddr_test u_ddr_test (
+      .clk,
+      .rst_n(rst_n_core),
+      .s_axi_awaddr(brg_awaddr[11:0]),
+      .s_axi_awvalid(brg_awvalid && wr_to_ddr),
+      .s_axi_awready(ddr_awready),
+      .s_axi_wdata(brg_wdata),
+      .s_axi_wstrb(brg_wstrb),
+      .s_axi_wvalid(brg_wvalid && wr_to_ddr),
+      .s_axi_wready(ddr_wready),
+      .s_axi_bresp(ddr_bresp),
+      .s_axi_bvalid(ddr_bvalid),
+      .s_axi_bready(brg_bready),
+      .s_axi_araddr(brg_araddr[11:0]),
+      .s_axi_arvalid(brg_arvalid && rd_to_ddr),
+      .s_axi_arready(ddr_arready),
+      .s_axi_rdata(ddr_rdata),
+      .s_axi_rresp(ddr_rresp),
+      .s_axi_rvalid(ddr_rvalid),
+      .s_axi_rready(slv_rready),
+      .pll_locked(ddr_pll_locked),
+      .local_reset_done(ddr_local_reset_done),
+      .local_cal_success(ddr_local_cal_success),
+      .local_cal_fail(ddr_local_cal_fail),
+      .afi_clk,
+      .afi_reset_n,
+      .afi_cal_success,
+      .afi_cal_fail,
+      .afi_wlat,
+      .afi_cal_req,
+      .afi_addr,
+      .afi_ba,
+      .afi_bg,
+      .afi_cke,
+      .afi_cs_n,
+      .afi_act_n,
+      .afi_odt,
+      .afi_rst_n,
+      .afi_dm_n,
+      .afi_dqs_burst,
+      .afi_wdata_valid,
+      .afi_wdata,
+      .afi_rdata_en_full,
+      .afi_rdata,
+      .afi_rdata_valid
+  );
+
+  //=========================================================================
   // Response mux - simple priority: DMA > RAM > PCIe snf > AXI slv > AXI mst
   //                > MSI-X
   //=========================================================================
@@ -566,44 +653,50 @@ module top
                          wr_to_pcie_snf ? pcie_snf_awready :
                          wr_to_axi_slv  ? axi_slv_awready :
                          wr_to_axi_mst  ? axi_mst_awready :
-                         wr_to_msix     ? msix_awready : 1'b1;
+                         wr_to_msix     ? msix_awready :
+                         wr_to_ddr      ? ddr_awready : 1'b1;
 
   assign brg_wready  = wr_to_dma      ? dma_s_wready :
                          wr_to_ram      ? ram_bar_wready :
                          wr_to_pcie_snf ? pcie_snf_wready :
                          wr_to_axi_slv  ? axi_slv_wready :
                          wr_to_axi_mst  ? axi_mst_wready :
-                         wr_to_msix     ? msix_wready : 1'b1;
+                         wr_to_msix     ? msix_wready :
+                         wr_to_ddr      ? ddr_wready : 1'b1;
 
   assign brg_bvalid  = dma_s_bvalid | ram_bar_bvalid | pcie_snf_bvalid | axi_slv_bvalid | axi_mst_bvalid |
-                       msix_bvalid | unmapped_bvalid;
+                       msix_bvalid | ddr_bvalid | unmapped_bvalid;
   assign brg_bresp = dma_s_bvalid   ? dma_s_bresp :
                      ram_bar_bvalid ? ram_bar_bresp :
-                     msix_bvalid    ? msix_bresp : 2'b00;
+                     msix_bvalid    ? msix_bresp :
+                     ddr_bvalid     ? ddr_bresp : 2'b00;
 
   assign brg_arready = rd_to_dma      ? dma_s_arready :
                          rd_to_ram      ? ram_bar_arready :
                          rd_to_pcie_snf ? pcie_snf_arready :
                          rd_to_axi_slv  ? axi_slv_arready :
                          rd_to_axi_mst  ? axi_mst_arready :
-                         rd_to_msix     ? msix_arready : 1'b1;
+                         rd_to_msix     ? msix_arready :
+                         rd_to_ddr      ? ddr_arready : 1'b1;
 
   // Read-data return path is registered: the slaves sit far from the bridge
   // so a combinational mux -> bridge path does not close at 500 MHz.
   // One-entry register stage; slaves are only ready while it is empty.
   wire         rsp_any_valid = dma_s_rvalid | ram_bar_rvalid | pcie_snf_rvalid | axi_slv_rvalid | axi_mst_rvalid |
-                               msix_rvalid | unmapped_rvalid;
+                               msix_rvalid | ddr_rvalid | unmapped_rvalid;
 
   wire  [63:0] rsp_rdata_comb = dma_s_rvalid     ? dma_s_rdata :
                                 ram_bar_rvalid   ? ram_bar_rdata :
                                 pcie_snf_rvalid  ? pcie_snf_rdata :
                                 axi_slv_rvalid   ? axi_slv_rdata :
                                 axi_mst_rvalid   ? axi_mst_rdata :
-                                msix_rvalid      ? msix_rdata : 64'h0;
+                                msix_rvalid      ? msix_rdata :
+                                ddr_rvalid       ? ddr_rdata : 64'h0;
 
   wire [1:0] rsp_rresp_comb = dma_s_rvalid   ? dma_s_rresp :
                               ram_bar_rvalid ? ram_bar_rresp :
-                              msix_rvalid    ? msix_rresp : 2'b00;
+                              msix_rvalid    ? msix_rresp :
+                              ddr_rvalid     ? ddr_rresp : 2'b00;
 
   always_ff @(posedge clk or negedge rst_n_core) begin
     if (!rst_n_core) begin

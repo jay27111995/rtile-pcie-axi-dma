@@ -45,6 +45,7 @@ mkdir -p "${BUILD_DIR}"
 cp "${SCRIPT_DIR}"/rtl/*.sv "${BUILD_DIR}/"
 cp "${SCRIPT_DIR}"/fpga/pcie_bridge.tcl "${BUILD_DIR}/"
 cp "${SCRIPT_DIR}"/fpga/pcie_bridge.sdc "${BUILD_DIR}/"
+cp "${SCRIPT_DIR}"/fpga/ddr_test.sdc "${BUILD_DIR}/"
 cp "${SCRIPT_DIR}"/fpga/bridge_hw.tcl "${BUILD_DIR}/"
 cp "${SCRIPT_DIR}"/fpga/axi_bridge_hw.sv "${BUILD_DIR}/"
 
@@ -68,6 +69,16 @@ if [ ! -d "ip/pcie_bridge" ]; then
   echo "Error: qsys-generate failed"
   exit 1
 fi
+
+# DDR4 channel 0: EMIF hard PHY (PHY-only) and calibration IP (docs/ddr.md)
+mkdir -p ip/ddr
+cp "${SCRIPT_DIR}"/fpga/ip/ddr/*.ip ip/ddr/
+for ip in emif_phy emif_cal; do
+  if ! qsys-generate "ip/ddr/${ip}.ip" --synthesis=VERILOG --part=AGIB027R29A1E1VB; then
+    echo "Error: generating ${ip} failed"
+    exit 1
+  fi
+done
 
 # Step 4: Quartus compile
 echo "[Step 4/4] Running Quartus compilation..."

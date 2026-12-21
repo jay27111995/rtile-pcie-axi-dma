@@ -47,6 +47,7 @@ build_tests() {
         ../rtl/dma_engine.sv \
         ../rtl/pcie_axi_bridge.sv \
         ../rtl/msix_table.sv \
+        ../rtl/ddr_test.sv \
         ../rtl/top.sv \
         ../rtl/pcie_sniffer.sv \
         ../rtl/axi_sniffer.sv \
@@ -68,6 +69,7 @@ build_tests() {
         ../rtl/dma_engine.sv \
         ../rtl/pcie_axi_bridge.sv \
         ../rtl/msix_table.sv \
+        ../rtl/ddr_test.sv \
         ../rtl/top.sv \
         ../rtl/pcie_sniffer.sv \
         ../rtl/axi_sniffer.sv \

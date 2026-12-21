@@ -54,6 +54,7 @@ add_fileset_file top.sv SYSTEM_VERILOG PATH top.sv
 add_fileset_file rx_seg_fifo.sv SYSTEM_VERILOG PATH rx_seg_fifo.sv
 add_fileset_file tx_rl_adapter.sv SYSTEM_VERILOG PATH tx_rl_adapter.sv
 add_fileset_file msix_table.sv SYSTEM_VERILOG PATH msix_table.sv
+add_fileset_file ddr_test.sv SYSTEM_VERILOG PATH ddr_test.sv
 
 
 #
@@ -415,3 +416,38 @@ add_interface_port tx_st0_misc tx_st3_prefix_o tx_st3_prefix Output 32
 add_interface_port tx_st0_misc tx_st3_hvalid_o tx_st3_hvalid Output 1
 add_interface_port tx_st0_misc tx_st3_pvalid_o tx_st3_pvalid Output 1
 
+
+#
+# connection point ddr4: DDR4 channel 0 pins of the PHY-only EMIF inside
+# axi_bridge_hw (exported as ddr4_<role>, docs/ddr.md)
+#
+add_interface ddr4 conduit end
+set_interface_property ddr4 associatedClock ""
+set_interface_property ddr4 associatedReset ""
+set_interface_property ddr4 ENABLED true
+set_interface_property ddr4 EXPORT_OF ""
+set_interface_property ddr4 PORT_NAME_MAP ""
+set_interface_property ddr4 CMSIS_SVD_VARIABLES ""
+set_interface_property ddr4 SVD_ADDRESS_GROUP ""
+set_interface_property ddr4 IPXACT_REGISTER_MAP_VARIABLES ""
+set_interface_property ddr4 SV_INTERFACE_TYPE ""
+set_interface_property ddr4 SV_INTERFACE_MODPORT_TYPE ""
+
+add_interface_port ddr4 ddr4_pll_ref_clk pll_ref_clk Input 1
+add_interface_port ddr4 ddr4_oct_rzqin oct_rzqin Input 1
+add_interface_port ddr4 ddr4_mem_ck mem_ck Output 1
+add_interface_port ddr4 ddr4_mem_ck_n mem_ck_n Output 1
+add_interface_port ddr4 ddr4_mem_a mem_a Output 17
+add_interface_port ddr4 ddr4_mem_act_n mem_act_n Output 1
+add_interface_port ddr4 ddr4_mem_ba mem_ba Output 2
+add_interface_port ddr4 ddr4_mem_bg mem_bg Output 2
+add_interface_port ddr4 ddr4_mem_cke mem_cke Output 1
+add_interface_port ddr4 ddr4_mem_cs_n mem_cs_n Output 1
+add_interface_port ddr4 ddr4_mem_odt mem_odt Output 1
+add_interface_port ddr4 ddr4_mem_reset_n mem_reset_n Output 1
+add_interface_port ddr4 ddr4_mem_par mem_par Output 1
+add_interface_port ddr4 ddr4_mem_alert_n mem_alert_n Input 1
+add_interface_port ddr4 ddr4_mem_dqs mem_dqs Bidir 9
+add_interface_port ddr4 ddr4_mem_dqs_n mem_dqs_n Bidir 9
+add_interface_port ddr4 ddr4_mem_dq mem_dq Bidir 72
+add_interface_port ddr4 ddr4_mem_dbi_n mem_dbi_n Bidir 9

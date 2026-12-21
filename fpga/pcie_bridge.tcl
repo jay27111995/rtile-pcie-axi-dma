@@ -3052,6 +3052,28 @@ proc do_create_pcie_bridge {} {
 	add_instantiation_interface_port tx_st0_misc tx_st3_prefix_o tx_st3_prefix 32 STD_LOGIC_VECTOR Output
 	add_instantiation_interface_port tx_st0_misc tx_st3_hvalid_o tx_st3_hvalid 1 STD_LOGIC Output
 	add_instantiation_interface_port tx_st0_misc tx_st3_pvalid_o tx_st3_pvalid 1 STD_LOGIC Output
+	add_instantiation_interface ddr4 conduit INPUT
+	set_instantiation_interface_parameter_value ddr4 associatedClock {}
+	set_instantiation_interface_parameter_value ddr4 associatedReset {}
+	set_instantiation_interface_parameter_value ddr4 prSafe {false}
+	add_instantiation_interface_port ddr4 ddr4_pll_ref_clk pll_ref_clk 1 STD_LOGIC Input
+	add_instantiation_interface_port ddr4 ddr4_oct_rzqin oct_rzqin 1 STD_LOGIC Input
+	add_instantiation_interface_port ddr4 ddr4_mem_ck mem_ck 1 STD_LOGIC Output
+	add_instantiation_interface_port ddr4 ddr4_mem_ck_n mem_ck_n 1 STD_LOGIC Output
+	add_instantiation_interface_port ddr4 ddr4_mem_a mem_a 17 STD_LOGIC_VECTOR Output
+	add_instantiation_interface_port ddr4 ddr4_mem_act_n mem_act_n 1 STD_LOGIC Output
+	add_instantiation_interface_port ddr4 ddr4_mem_ba mem_ba 2 STD_LOGIC_VECTOR Output
+	add_instantiation_interface_port ddr4 ddr4_mem_bg mem_bg 2 STD_LOGIC_VECTOR Output
+	add_instantiation_interface_port ddr4 ddr4_mem_cke mem_cke 1 STD_LOGIC Output
+	add_instantiation_interface_port ddr4 ddr4_mem_cs_n mem_cs_n 1 STD_LOGIC Output
+	add_instantiation_interface_port ddr4 ddr4_mem_odt mem_odt 1 STD_LOGIC Output
+	add_instantiation_interface_port ddr4 ddr4_mem_reset_n mem_reset_n 1 STD_LOGIC Output
+	add_instantiation_interface_port ddr4 ddr4_mem_par mem_par 1 STD_LOGIC Output
+	add_instantiation_interface_port ddr4 ddr4_mem_alert_n mem_alert_n 1 STD_LOGIC Input
+	add_instantiation_interface_port ddr4 ddr4_mem_dqs mem_dqs 9 STD_LOGIC_VECTOR Bidir
+	add_instantiation_interface_port ddr4 ddr4_mem_dqs_n mem_dqs_n 9 STD_LOGIC_VECTOR Bidir
+	add_instantiation_interface_port ddr4 ddr4_mem_dq mem_dq 72 STD_LOGIC_VECTOR Bidir
+	add_instantiation_interface_port ddr4 ddr4_mem_dbi_n mem_dbi_n 9 STD_LOGIC_VECTOR Bidir
 	save_instantiation
 
 	# add wirelevel expressions
@@ -3226,6 +3248,7 @@ proc do_create_pcie_bridge {} {
 	set_interface_property refclk0 EXPORT_OF dut.refclk0
 	set_interface_property refclk1 EXPORT_OF dut.refclk1
 	set_interface_property pin_perst EXPORT_OF dut.pin_perst
+	set_interface_property ddr4 EXPORT_OF axi_bridge_hw_0.ddr4
 
 	# set values for exposed HDL parameters
 

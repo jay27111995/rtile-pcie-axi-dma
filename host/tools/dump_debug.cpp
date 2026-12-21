@@ -849,6 +849,244 @@ void msix_dump(pcie::Bar &bar) {
 }
 
 //=============================================================================
+// DDR4 bring-up test (BAR0 0x9000, rtl/ddr_test.sv, docs/ddr.md)
+//=============================================================================
+static const uint32_t DDR_BASE = 0x9000;
+static const uint32_t DDR_STATUS = DDR_BASE + 0x000, DDR_CMD = DDR_BASE + 0x008,
+                      DDR_ADDR = DDR_BASE + 0x010, DDR_COUNT = DDR_BASE + 0x018,
+                      DDR_START = DDR_BASE + 0x020, DDR_SEED = DDR_BASE + 0x028,
+                      DDR_ERRCNT = DDR_BASE + 0x030,
+                      DDR_ERRIDX = DDR_BASE + 0x038,
+                      DDR_WRCYC = DDR_BASE + 0x040,
+                      DDR_RDCYC = DDR_BASE + 0x048,
+                      DDR_AFIFREQ = DDR_BASE + 0x050,
+                      DDR_REFCNT = DDR_BASE + 0x058,
+                      DDR_WBUF = DDR_BASE + 0x100, DDR_RBUF = DDR_BASE + 0x140,
+                      DDR_EBUF = DDR_BASE + 0x180;
+static const double CORE_MHZ = 500.0, DDR_WIN = 1048576.0; // 2^20 core cycles
+
+static uint64_t ddr_addr(uint32_t row, uint32_t ba, uint32_t bg, uint32_t col) {
+  return (uint64_t)(col & 0x7F) | ((bg & 3) << 7) | ((ba & 3) << 9) |
+         ((uint64_t)(row & 0x1FFFF) << 11);
+}
+
+static double ddr_afi_mhz(pcie::Bar &bar) {
+  return (double)bar.read64(DDR_AFIFREQ) / DDR_WIN * CORE_MHZ;
+}
+
+static bool ddr_wait(pcie::Bar &bar, double timeout_s) {
+  auto t0 = std::chrono::steady_clock::now();
+  while ((bar.read64(DDR_STATUS) >> 8) & 1) {
+    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+            .count() > timeout_s)
+      return false;
+    usleep(100);
+  }
+  return true;
+}
+
+static void ddr_status(pcie::Bar &bar) {
+  uint64_t s = bar.read64(DDR_STATUS);
+  printf("=== DDR4 channel 0 ===\n");
+  printf("  STATUS            0x%016lx\n", s);
+  printf("  pll_locked        %lu\n", s & 1);
+  printf("  local_reset_done  %lu\n", (s >> 1) & 1);
+  printf("  cal_success/fail  %lu / %lu (local), %lu / %lu (afi)\n",
+         (s >> 2) & 1, (s >> 3) & 1, (s >> 4) & 1, (s >> 5) & 1);
+  printf("  ready             %lu\n", (s >> 6) & 1);
+  printf("  busy / error      %lu / %lu (read timeout %lu)\n", (s >> 8) & 1,
+         (s >> 9) & 1, (s >> 10) & 1);
+  printf("  afi_wlat          %lu\n", (s >> 16) & 0x3F);
+  printf("  afi_clk           %.1f MHz (expected 333.3)\n", ddr_afi_mhz(bar));
+  printf("  refreshes         %lu\n", bar.read64(DDR_REFCNT));
+}
+
+static uint64_t ddr_qw(uint64_t v, int q) {
+  return v + 0x0101010101010101ULL * q;
+}
+
+static bool ddr_burst_write(pcie::Bar &bar, uint64_t addr, uint64_t v) {
+  for (int q = 0; q < 8; q++)
+    bar.write64(DDR_WBUF + 8 * q, ddr_qw(v, q));
+  bar.write64(DDR_ADDR, addr);
+  bar.write64(DDR_CMD, 1);
+  return ddr_wait(bar, 1.0);
+}
+
+static bool ddr_burst_read(pcie::Bar &bar, uint64_t addr, uint64_t d[8]) {
+  bar.write64(DDR_ADDR, addr);
+  bar.write64(DDR_CMD, 2);
+  bool ok = ddr_wait(bar, 1.0) && !((bar.read64(DDR_STATUS) >> 10) & 1);
+  for (int q = 0; q < 8; q++)
+    d[q] = bar.read64(DDR_RBUF + 8 * q);
+  return ok;
+}
+
+static bool ddr_ready(pcie::Bar &bar) {
+  uint64_t s = bar.read64(DDR_STATUS);
+  if (!((s >> 6) & 1)) {
+    printf("DDR not ready (STATUS 0x%lx): run 'ddr status'\n", s);
+    return false;
+  }
+  return true;
+}
+
+// Unique data per (bank group, bank, row, column): finds address bits that
+// do not reach the memory (aliasing), e.g. row bit 16 or bank group bit 1
+static void ddr_sweep(pcie::Bar &bar) {
+  const uint32_t rows[] = {0, 1, 0x8000, 0xFFFF, 0x10000, 0x1FFFF};
+  const uint32_t cols[] = {0, 127};
+  struct P {
+    uint32_t row, ba, bg, col;
+  };
+  std::vector<P> ps;
+  for (uint32_t r : rows)
+    for (uint32_t bg = 0; bg < 4; bg++)
+      for (uint32_t ba = 0; ba < 4; ba++)
+        for (uint32_t c : cols)
+          ps.push_back({r, ba, bg, c});
+  auto val = [](size_t i) {
+    return 0xD0D0000000000000ULL | ((uint64_t)i << 24) | i;
+  };
+  for (size_t i = 0; i < ps.size(); i++)
+    if (!ddr_burst_write(
+            bar, ddr_addr(ps[i].row, ps[i].ba, ps[i].bg, ps[i].col), val(i))) {
+      printf("write timeout\n");
+      return;
+    }
+  // A row with bit 16 set aliases the same row without it when the memory
+  // has 16 row bits (IP preset: 2^16 rows x 16 banks x 1024 columns x 8 B
+  // = 8 GB); that is geometry, not an error
+  int bad = 0, alias16 = 0;
+  for (size_t i = 0; i < ps.size(); i++) {
+    uint64_t d[8];
+    bool ok = ddr_burst_read(
+        bar, ddr_addr(ps[i].row, ps[i].ba, ps[i].bg, ps[i].col), d);
+    for (int q = 0; q < 8; q++)
+      ok &= d[q] == ddr_qw(val(i), q);
+    if (ok)
+      continue;
+    size_t j = (d[0] >> 24) & 0xFFFF;
+    bool other = (d[0] & 0xFFFF000000000000ULL) == 0xD0D0000000000000ULL &&
+                 j < ps.size();
+    bool data_ok = other;
+    for (int q = 0; q < 8 && other; q++)
+      data_ok &= d[q] == ddr_qw(val(j), q);
+    if (data_ok && (ps[i].row ^ ps[j].row) == 0x10000 && ps[i].ba == ps[j].ba &&
+        ps[i].bg == ps[j].bg && ps[i].col == ps[j].col) {
+      alias16++;
+      continue;
+    }
+    if (bad < 10) {
+      printf("  row 0x%05x bg %u ba %u col %3u: read 0x%016lx", ps[i].row,
+             ps[i].bg, ps[i].ba, ps[i].col, d[0]);
+      if (other)
+        printf(" = data of row 0x%05x bg %u ba %u col %u", ps[j].row, ps[j].bg,
+               ps[j].ba, ps[j].col);
+      printf("\n");
+    }
+    bad++;
+  }
+  printf("sweep: %zu bursts (all bank groups / banks, rows incl. bit 16)\n",
+         ps.size());
+  printf("  row bit 16: %s\n",
+         alias16 ? "not decoded (16 row bits, 8 GB, as the IP preset)"
+                 : "decoded (17 row bits)");
+  printf("  wrong bursts (other than row bit 16): %d\n", bad);
+  printf("  [%s]\n", bad ? "X FAIL" : "OK PASS");
+}
+
+static void ddr_test_run(pcie::Bar &bar, uint32_t start, uint32_t count,
+                         uint64_t seed) {
+  bar.write64(DDR_START, start);
+  bar.write64(DDR_COUNT, count);
+  bar.write64(DDR_SEED, seed);
+  double mhz = ddr_afi_mhz(bar);
+  bar.write64(DDR_CMD, 3);
+  // ~25 afi cycles per burst and phase, plus margin
+  if (!ddr_wait(bar, 2.0 + count * 1e-6)) {
+    printf("timeout (STATUS 0x%lx)\n", bar.read64(DDR_STATUS));
+    return;
+  }
+  uint64_t err = bar.read64(DDR_ERRCNT), wc = bar.read64(DDR_WRCYC),
+           rc = bar.read64(DDR_RDCYC);
+  double mb = count * 64.0 / 1e6;
+  printf("pattern test: %u bursts (%.1f MB) from burst %u, seed 0x%016lx\n",
+         count, mb, start, seed);
+  if (mhz > 0)
+    printf("  write %.0f MB/s, read+check %.0f MB/s (one burst at a time, afi "
+           "%.1f MHz)\n",
+           mb / (wc / (mhz * 1e6)), mb / (rc / (mhz * 1e6)), mhz);
+  printf("  failing bursts: %lu, refreshes so far: %lu\n", err,
+         bar.read64(DDR_REFCNT));
+  if (err) {
+    printf("  first failing burst %lu:\n", bar.read64(DDR_ERRIDX));
+    for (int q = 0; q < 8; q++) {
+      uint64_t g = bar.read64(DDR_RBUF + 8 * q),
+               e = bar.read64(DDR_EBUF + 8 * q);
+      printf("    QW%d read 0x%016lx expected 0x%016lx%s\n", q, g, e,
+             g != e ? "  <--" : "");
+    }
+  }
+  if ((bar.read64(DDR_STATUS) >> 10) & 1)
+    printf("  read timeout (no afi_rdata_valid)\n");
+  printf("  [%s]\n",
+         (err || ((bar.read64(DDR_STATUS) >> 9) & 1)) ? "X FAIL" : "OK PASS");
+}
+
+static int ddr_cmd(pcie::Bar &bar, int argc, char *argv[]) {
+  const char *sub = argc > 3 ? argv[3] : "status";
+  auto arg = [&](int i, uint64_t def) {
+    return argc > i ? strtoull(argv[i], nullptr, 0) : def;
+  };
+  if (strcmp(sub, "status") == 0) {
+    ddr_status(bar);
+    return 0;
+  }
+  if (!ddr_ready(bar))
+    return 1;
+  if (strcmp(sub, "write") == 0 || strcmp(sub, "rw") == 0) {
+    uint64_t a = arg(4, 0), v = arg(5, 0x1111111111111111ULL);
+    if (!ddr_burst_write(bar, a, v)) {
+      printf("write timeout\n");
+      return 1;
+    }
+    printf("wrote ADDR 0x%lx: QW q = 0x%016lx + q * 0x0101010101010101\n", a,
+           v);
+    if (strcmp(sub, "write") == 0)
+      return 0;
+    uint64_t d[8];
+    bool ok = ddr_burst_read(bar, a, d);
+    for (int q = 0; q < 8; q++) {
+      printf("  QW%d 0x%016lx%s\n", q, d[q],
+             d[q] != ddr_qw(v, q) ? "  <-- wrong" : "");
+      ok &= d[q] == ddr_qw(v, q);
+    }
+    printf("  [%s]\n", ok ? "OK PASS" : "X FAIL");
+    return ok ? 0 : 1;
+  }
+  if (strcmp(sub, "read") == 0) {
+    uint64_t d[8], a = arg(4, 0);
+    bool ok = ddr_burst_read(bar, a, d);
+    printf("ADDR 0x%lx%s\n", a, ok ? "" : " (timeout)");
+    for (int q = 0; q < 8; q++)
+      printf("  QW%d 0x%016lx\n", q, d[q]);
+    return ok ? 0 : 1;
+  }
+  if (strcmp(sub, "sweep") == 0) {
+    ddr_sweep(bar);
+    return 0;
+  }
+  if (strcmp(sub, "test") == 0) {
+    ddr_test_run(bar, (uint32_t)arg(4, 0), (uint32_t)arg(5, 16384),
+                 arg(6, 0x0123456789ABCDEFULL));
+    return 0;
+  }
+  printf("unknown ddr command: %s\n", sub);
+  return 1;
+}
+
+//=============================================================================
 // Usage
 //=============================================================================
 void usage(const char *prog) {
@@ -867,6 +1105,19 @@ void usage(const char *prog) {
   printf("  test_rw      Trace a BAR write+read\n");
   printf("  latency      Measure BAR read latency\n");
   printf("  msix         Show MSI-X table and pending bits (read-only)\n");
+  printf("  ddr [status|write|read|rw|sweep|test]  DDR4 bring-up test:\n");
+  printf(
+      "      ddr status                 calibration, PLL, afi_clk frequency\n");
+  printf("      ddr write|rw <addr> [v]    one 64 B burst, QW q = v + q * "
+         "0x0101..01\n");
+  printf("      ddr read <addr>            addr: [6:0] col[9:3] [8:7] bg "
+         "[10:9] ba\n");
+  printf("                                 [27:11] row\n");
+  printf("      ddr sweep                  unique data per bank group / bank / "
+         "row\n");
+  printf("      ddr test [start] [count] [seed]  pattern write + read-back, "
+         "bursts\n");
+  printf("                                 (8 GB = 134217728 bursts)\n");
   printf("\nExample: %s 0000:b1:00.0 test\n", prog);
 }
 
@@ -922,6 +1173,8 @@ static int run(int argc, char *argv[]) {
     measure_latency(bar);
   } else if (strcmp(cmd, "msix") == 0) {
     msix_dump(bar);
+  } else if (strcmp(cmd, "ddr") == 0) {
+    return ddr_cmd(bar, argc, argv);
   } else {
     printf("Unknown command: %s\n", cmd);
     usage(argv[0]);
