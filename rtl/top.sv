@@ -14,6 +14,7 @@
 // All sniffers share a global timestamp for event correlation.
 // All sniffers use direct 64-bit AXI reads - no register decode complexity.
 //-----------------------------------------------------------------------------
+
 module top
   import rtile_pkg::*;
 #(
@@ -152,6 +153,30 @@ module top
   logic dma_local_awvalid, dma_local_awready, dma_local_wvalid, dma_local_wready;
   logic dma_local_bvalid, dma_local_bready, dma_local_arvalid, dma_local_arready;
   logic dma_local_rvalid, dma_local_rready;
+
+  // DMA engine local port before the split (34-bit local address)
+  logic [33:0] loc_awaddr, loc_araddr;
+  logic [7:0] loc_awlen, loc_arlen;
+  logic [2:0] loc_awsize, loc_arsize;
+  logic [1:0] loc_awburst, loc_arburst;
+  logic [DMA_DATA_W-1:0] loc_wdata, loc_rdata;
+  logic [DMA_DATA_W/8-1:0] loc_wstrb;
+  logic loc_wlast, loc_rlast;
+  logic [1:0] loc_bresp, loc_rresp;
+  logic loc_awvalid, loc_awready, loc_wvalid, loc_wready;
+  logic loc_bvalid, loc_bready, loc_arvalid, loc_arready;
+  logic loc_rvalid, loc_rready;
+
+  // Local port split (below): aw / ar address in the DDR window, W / B and
+  // R channels go to the DDR. Declared before ddr_test uses them.
+  logic aw_ddr, ar_ddr, w_ddr, r_ddr;
+  logic src_rready;  // R channel slice ready towards RAM / DDR
+
+  // DDR window of the local port (to ddr_test)
+  logic [DMA_DATA_W-1:0] ddr_l_rdata;
+  logic [1:0] ddr_l_bresp, ddr_l_rresp;
+  logic ddr_l_awready, ddr_l_wready, ddr_l_bvalid, ddr_l_arready;
+  logic ddr_l_rvalid, ddr_l_rlast;
 
   // RAM arbiter signals (AXI4 with burst)
   logic [31:0] ram_awaddr, ram_araddr;
@@ -597,7 +622,9 @@ module top
   logic [63:0] ddr_rdata;
   logic [1:0] ddr_bresp, ddr_rresp;
 
-  ddr_test u_ddr_test (
+  ddr_test #(
+      .DW(DMA_DATA_W)
+  ) u_ddr_test (
       .clk,
       .rst_n(rst_n_core),
       .s_axi_awaddr(brg_awaddr[11:0]),
@@ -617,6 +644,27 @@ module top
       .s_axi_rresp(ddr_rresp),
       .s_axi_rvalid(ddr_rvalid),
       .s_axi_rready(slv_rready),
+      .s_dma_awaddr(loc_awaddr),
+      .s_dma_awlen(loc_awlen),
+      .s_dma_awvalid(loc_awvalid && aw_ddr),
+      .s_dma_awready(ddr_l_awready),
+      .s_dma_wdata(loc_wdata),
+      .s_dma_wstrb(loc_wstrb),
+      .s_dma_wlast(loc_wlast),
+      .s_dma_wvalid(loc_wvalid && w_ddr),
+      .s_dma_wready(ddr_l_wready),
+      .s_dma_bresp(ddr_l_bresp),
+      .s_dma_bvalid(ddr_l_bvalid),
+      .s_dma_bready(loc_bready && w_ddr),
+      .s_dma_araddr(loc_araddr),
+      .s_dma_arlen(loc_arlen),
+      .s_dma_arvalid(loc_arvalid && ar_ddr),
+      .s_dma_arready(ddr_l_arready),
+      .s_dma_rdata(ddr_l_rdata),
+      .s_dma_rresp(ddr_l_rresp),
+      .s_dma_rlast(ddr_l_rlast),
+      .s_dma_rvalid(ddr_l_rvalid),
+      .s_dma_rready(src_rready && r_ddr),
       .pll_locked(ddr_pll_locked),
       .local_reset_done(ddr_local_reset_done),
       .local_cal_success(ddr_local_cal_success),
@@ -742,31 +790,31 @@ module top
       .s_axi_rvalid(dma_s_rvalid),
       .s_axi_rready(dma_s_rready),
       // Local RAM (AXI4 with burst)
-      .m_local_awaddr(dma_local_awaddr),
-      .m_local_awlen(dma_local_awlen),
-      .m_local_awsize(dma_local_awsize),
-      .m_local_awburst(dma_local_awburst),
-      .m_local_awvalid(dma_local_awvalid),
-      .m_local_awready(dma_local_awready),
-      .m_local_wdata(dma_local_wdata),
-      .m_local_wstrb(dma_local_wstrb),
-      .m_local_wlast(dma_local_wlast),
-      .m_local_wvalid(dma_local_wvalid),
-      .m_local_wready(dma_local_wready),
-      .m_local_bresp(dma_local_bresp),
-      .m_local_bvalid(dma_local_bvalid),
-      .m_local_bready(dma_local_bready),
-      .m_local_araddr(dma_local_araddr),
-      .m_local_arlen(dma_local_arlen),
-      .m_local_arsize(dma_local_arsize),
-      .m_local_arburst(dma_local_arburst),
-      .m_local_arvalid(dma_local_arvalid),
-      .m_local_arready(dma_local_arready),
-      .m_local_rdata(dma_local_rdata),
-      .m_local_rlast(dma_local_rlast),
-      .m_local_rresp(dma_local_rresp),
-      .m_local_rvalid(dma_local_rvalid),
-      .m_local_rready(dma_local_rready),
+      .m_local_awaddr(loc_awaddr),
+      .m_local_awlen(loc_awlen),
+      .m_local_awsize(loc_awsize),
+      .m_local_awburst(loc_awburst),
+      .m_local_awvalid(loc_awvalid),
+      .m_local_awready(loc_awready),
+      .m_local_wdata(loc_wdata),
+      .m_local_wstrb(loc_wstrb),
+      .m_local_wlast(loc_wlast),
+      .m_local_wvalid(loc_wvalid),
+      .m_local_wready(loc_wready),
+      .m_local_bresp(loc_bresp),
+      .m_local_bvalid(loc_bvalid),
+      .m_local_bready(loc_bready),
+      .m_local_araddr(loc_araddr),
+      .m_local_arlen(loc_arlen),
+      .m_local_arsize(loc_arsize),
+      .m_local_arburst(loc_arburst),
+      .m_local_arvalid(loc_arvalid),
+      .m_local_arready(loc_arready),
+      .m_local_rdata(loc_rdata),
+      .m_local_rlast(loc_rlast),
+      .m_local_rresp(loc_rresp),
+      .m_local_rvalid(loc_rvalid),
+      .m_local_rready(loc_rready),
       // Host memory (AXI4 with burst)
       .m_host_awaddr(dma_host_awaddr),
       .m_host_awlen(dma_host_awlen),
@@ -799,6 +847,94 @@ module top
       .irq_req(dma_irq_req),
       .tx_crdt_status
   );
+
+  //=========================================================================
+  // DMA local port split: local address bit 33 -> DDR4 (ddr_test), else
+  // local RAM (through the arbiter below). The target of the W / B and R
+  // channels is kept from the address handshake until B / the last R beat
+  // (the engine runs one local transaction at a time).
+  //=========================================================================
+  assign aw_ddr = loc_awaddr[33];
+  assign ar_ddr = loc_araddr[33];
+  always_ff @(posedge clk or negedge rst_n_ram) begin
+    if (!rst_n_ram) begin
+      w_ddr <= 1'b0;
+      r_ddr <= 1'b0;
+    end else begin
+      if (loc_awvalid && loc_awready) w_ddr <= aw_ddr;
+      if (loc_arvalid && loc_arready) r_ddr <= ar_ddr;
+    end
+  end
+
+  assign dma_local_awaddr = loc_awaddr[31:0];
+  assign dma_local_awlen = loc_awlen;
+  assign dma_local_awsize = loc_awsize;
+  assign dma_local_awburst = loc_awburst;
+  assign dma_local_awvalid = loc_awvalid && !aw_ddr;
+  assign dma_local_wdata = loc_wdata;
+  assign dma_local_wstrb = loc_wstrb;
+  assign dma_local_wlast = loc_wlast;
+  assign dma_local_wvalid = loc_wvalid && !w_ddr;
+  assign dma_local_bready = loc_bready && !w_ddr;
+  assign dma_local_araddr = loc_araddr[31:0];
+  assign dma_local_arlen = loc_arlen;
+  assign dma_local_arsize = loc_arsize;
+  assign dma_local_arburst = loc_arburst;
+  assign dma_local_arvalid = loc_arvalid && !ar_ddr;
+  assign dma_local_rready = src_rready && !r_ddr;
+
+  assign loc_awready = aw_ddr ? ddr_l_awready : dma_local_awready;
+  assign loc_wready = w_ddr ? ddr_l_wready : dma_local_wready;
+  assign loc_bvalid = w_ddr ? ddr_l_bvalid : dma_local_bvalid;
+  assign loc_bresp = w_ddr ? ddr_l_bresp : dma_local_bresp;
+  assign loc_arready = ar_ddr ? ddr_l_arready : dma_local_arready;
+  // R channel register slice between the split and the DMA engine
+  // (timing: the RAM / DDR read data mux feeds a register, not the engine's
+  // block RAM). Output register + skid entry keep one beat per cycle.
+  wire src_rvalid = r_ddr ? ddr_l_rvalid : dma_local_rvalid;
+  wire [DMA_DATA_W-1:0] src_rdata = r_ddr ? ddr_l_rdata : dma_local_rdata;
+  wire src_rlast = r_ddr ? ddr_l_rlast : dma_local_rlast;
+  wire [1:0] src_rresp = r_ddr ? ddr_l_rresp : dma_local_rresp;
+  logic rs_v, sk_v;
+  logic rs_last, sk_last;
+  logic [1:0] rs_resp, sk_resp;
+  logic [DMA_DATA_W-1:0] rs_data, sk_data;
+  assign src_rready = !sk_v;
+  wire src_fire = src_rvalid && src_rready;
+  wire out_fire = rs_v && loc_rready;
+  // Source beat into the output register (else into the skid entry)
+  wire to_rs = src_fire && (!rs_v || out_fire);
+  always_ff @(posedge clk or negedge rst_n_ram) begin
+    if (!rst_n_ram) begin
+      rs_v <= 1'b0;
+      sk_v <= 1'b0;
+    end else begin
+      if (out_fire) rs_v <= sk_v;
+      if (out_fire && sk_v) sk_v <= 1'b0;
+      if (to_rs) rs_v <= 1'b1;
+      else if (src_fire) sk_v <= 1'b1;
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (out_fire && sk_v) begin
+      rs_data <= sk_data;
+      rs_last <= sk_last;
+      rs_resp <= sk_resp;
+    end
+    if (to_rs) begin
+      rs_data <= src_rdata;
+      rs_last <= src_rlast;
+      rs_resp <= src_rresp;
+    end else if (src_fire) begin
+      sk_data <= src_rdata;
+      sk_last <= src_rlast;
+      sk_resp <= src_rresp;
+    end
+  end
+  assign loc_rvalid = rs_v;
+  assign loc_rdata  = rs_data;
+  assign loc_rlast  = rs_last;
+  assign loc_rresp  = rs_resp;
 
   //=========================================================================
   // RAM Arbiter - BAR and DMA both access local RAM (inline)

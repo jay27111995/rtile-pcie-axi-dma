@@ -40,6 +40,8 @@
 //   0x048 RDCYC   afi cycles of the read phase
 //   0x050 AFIFREQ afi_clk cycles per 2^WIN_LOG2 core cycles
 //   0x058 REFCNT  refreshes issued since calibration
+//   0x060 PORTWR  64 B lines written for the DMA port (ddr_axi)
+//   0x068 PORTRD  64 B lines read for the DMA port
 //   0x100 WBUF    8 QWs written by CMD 1
 //   0x140 RBUF    8 QWs read by CMD 2, or read data of the first failing
 //                 burst of a pattern test
@@ -47,7 +49,14 @@
 // Pattern bursts use a linear burst index: [1:0] bank group, [8:2] column,
 // [10:9] bank, [26:11] row (consecutive bursts rotate bank groups).
 // Parameters writes while busy are ignored.
+//
+// DMA port: the DMA engine's local AXI port for addresses with bit 33 set
+// (8 GB at local 0x2_0000_0000) comes in through ddr_axi as 64 B line
+// requests with a byte mask (partial writes use the DDR4 data mask,
+// afi_dm_n). The sequencer serves them between BAR jobs, one at a time,
+// with the same address map as the pattern test (line = burst index).
 //-----------------------------------------------------------------------------
+
 
 module ddr_test #(
     // Timing in afi_clk cycles (4 memory clocks of 0.75 ns), preset values
@@ -60,7 +69,8 @@ module ddr_test #(
     parameter int TRFC       = 120,
     parameter int TREFI      = 2500,
     parameter int RD_TIMEOUT = 255,
-    parameter int WIN_LOG2   = 20
+    parameter int WIN_LOG2   = 20,
+    parameter int DW         = 512    // DMA local port width
 ) (
     input logic clk,
     input logic rst_n,
@@ -85,6 +95,29 @@ module ddr_test #(
     output logic [ 1:0] s_axi_rresp,
     output logic        s_axi_rvalid,
     input  logic        s_axi_rready,
+
+    // DMA local port, DDR window (ddr_axi)
+    input  logic [    33:0] s_dma_awaddr,
+    input  logic [     7:0] s_dma_awlen,
+    input  logic            s_dma_awvalid,
+    output logic            s_dma_awready,
+    input  logic [  DW-1:0] s_dma_wdata,
+    input  logic [DW/8-1:0] s_dma_wstrb,
+    input  logic            s_dma_wlast,
+    input  logic            s_dma_wvalid,
+    output logic            s_dma_wready,
+    output logic [     1:0] s_dma_bresp,
+    output logic            s_dma_bvalid,
+    input  logic            s_dma_bready,
+    input  logic [    33:0] s_dma_araddr,
+    input  logic [     7:0] s_dma_arlen,
+    input  logic            s_dma_arvalid,
+    output logic            s_dma_arready,
+    output logic [  DW-1:0] s_dma_rdata,
+    output logic [     1:0] s_dma_rresp,
+    output logic            s_dma_rlast,
+    output logic            s_dma_rvalid,
+    input  logic            s_dma_rready,
 
     // EMIF status (asynchronous)
     input logic pll_locked,
@@ -163,6 +196,8 @@ module ddr_test #(
   logic [ 47:0] q_wrcyc;
   logic [ 47:0] q_rdcyc;
   logic [ 31:0] q_refcnt;
+  logic [ 31:0] q_portwr;
+  logic [ 31:0] q_portrd;
   logic         q_rd_timeout;
   logic [  5:0] q_wlat;
   logic         q_ready;
@@ -330,6 +365,8 @@ module ddr_test #(
           12'h048: s_axi_rdata <= {16'b0, q_rdcyc};
           12'h050: s_axi_rdata <= {40'b0, afi_freq};
           12'h058: s_axi_rdata <= {32'b0, q_refcnt};
+          12'h060: s_axi_rdata <= {32'b0, q_portwr};
+          12'h068: s_axi_rdata <= {32'b0, q_portrd};
           default: begin
             case (ra[11:6])
               6'h04:   s_axi_rdata <= p_wbuf[ra[5:3]];
@@ -347,6 +384,65 @@ module ddr_test #(
       end
     end
   end
+
+  // Current burst
+  logic [16:0] c_row;
+  logic [1:0] c_ba, c_bg;
+  logic [6:0] c_col;
+  logic c_write;
+  logic [511:0] c_wdata;
+  logic [511:0] c_rdata;
+  logic [511:0] c_exp;
+  logic [63:0] c_mask;  // byte mask of the 64 B (DMA port writes)
+  logic c_port;  // the burst is a DMA port request
+  logic c_got;
+
+  //===========================================================================
+  // DMA port (core clock AXI slave, line requests on afi_clk)
+  //===========================================================================
+  logic port_valid, port_pop, port_write, port_push, port_rst_n;
+  logic [ 26:0] port_line;
+  logic [511:0] port_data;
+  logic [ 63:0] port_mask;
+
+  ddr_axi #(
+      .DW(DW)
+  ) u_axi (
+      .clk,
+      .rst_n,
+      .s_axi_awaddr (s_dma_awaddr),
+      .s_axi_awlen  (s_dma_awlen),
+      .s_axi_awvalid(s_dma_awvalid),
+      .s_axi_awready(s_dma_awready),
+      .s_axi_wdata  (s_dma_wdata),
+      .s_axi_wstrb  (s_dma_wstrb),
+      .s_axi_wlast  (s_dma_wlast),
+      .s_axi_wvalid (s_dma_wvalid),
+      .s_axi_wready (s_dma_wready),
+      .s_axi_bresp  (s_dma_bresp),
+      .s_axi_bvalid (s_dma_bvalid),
+      .s_axi_bready (s_dma_bready),
+      .s_axi_araddr (s_dma_araddr),
+      .s_axi_arlen  (s_dma_arlen),
+      .s_axi_arvalid(s_dma_arvalid),
+      .s_axi_arready(s_dma_arready),
+      .s_axi_rdata  (s_dma_rdata),
+      .s_axi_rresp  (s_dma_rresp),
+      .s_axi_rlast  (s_dma_rlast),
+      .s_axi_rvalid (s_dma_rvalid),
+      .s_axi_rready (s_dma_rready),
+      .afi_clk,
+      .afi_reset_n,
+      .req_valid    (port_valid),
+      .req_pop      (port_pop),
+      .req_write    (port_write),
+      .req_line     (port_line),
+      .req_data     (port_data),
+      .req_mask     (port_mask),
+      .rsp_push     (port_push),
+      .rsp_data     (c_rdata),
+      .port_rst_n
+  );
 
   //===========================================================================
   // afi domain: sequencer
@@ -366,19 +462,10 @@ module ddr_test #(
   logic [31:0] idx;  // pattern: burst index
   logic [31:0] left;  // pattern: bursts left in this phase
 
-  // Current burst
-  logic [16:0] c_row;
-  logic [1:0] c_ba, c_bg;
-  logic [6:0] c_col;
-  logic c_write;
-  logic [511:0] c_wdata;
-  logic [511:0] c_rdata;
-  logic [511:0] c_exp;
-  logic c_got;
-
   typedef enum logic [3:0] {
     S_CAL,
     S_IDLE,
+    S_PORT,
     S_START,
     S_NEXT,
     S_ACT,
@@ -464,6 +551,10 @@ module ddr_test #(
       c_wdata           <= '0;
       c_rdata           <= '0;
       c_exp             <= '0;
+      c_mask            <= '1;
+      c_port            <= 1'b0;
+      q_portwr          <= '0;
+      q_portrd          <= '0;
       q_rbuf            <= '0;
       q_ebuf            <= '0;
       afi_cs_n          <= 4'hF;
@@ -527,7 +618,22 @@ module ddr_test #(
             q_rdcyc      <= '0;
             q_rd_timeout <= 1'b0;
             st           <= S_START;
-          end
+          end else if (port_valid && port_rst_n) st <= S_PORT;
+        end
+
+        S_PORT: begin
+          // One DMA line request (popped this cycle), linear map as pattern
+          c_port  <= 1'b1;
+          c_write <= port_write;
+          c_bg    <= port_line[1:0];
+          c_col   <= port_line[8:2];
+          c_ba    <= port_line[10:9];
+          c_row   <= {1'b0, port_line[26:11]};
+          c_wdata <= port_data;
+          c_mask  <= port_mask;
+          if (port_write) q_portwr <= q_portwr + 1'b1;
+          else q_portrd <= q_portrd + 1'b1;
+          st <= S_ACT;
         end
 
         S_START: begin
@@ -553,6 +659,8 @@ module ddr_test #(
               st       <= S_IDLE;
             end
           end else begin
+            c_port  <= 1'b0;
+            c_mask  <= '1;
             c_write <= wr_phase;
             if (j_cmd == CMD_WR || j_cmd == CMD_RD) begin
               c_col   <= j_addr[6:0];
@@ -632,24 +740,30 @@ module ddr_test #(
         end
 
         S_CHECK: begin
-          if (j_cmd == CMD_RD) q_rbuf <= c_rdata;
-          else if (c_rdata != c_exp) begin
-            if (q_errcnt == 0) begin
-              q_erridx <= idx;
-              q_rbuf   <= c_rdata;
-              q_ebuf   <= c_exp;
+          // DMA port read: data goes back through the response FIFO
+          // (port_push below); else BAR read / pattern check
+          if (!c_port) begin
+            if (j_cmd == CMD_RD) q_rbuf <= c_rdata;
+            else if (c_rdata != c_exp) begin
+              if (q_errcnt == 0) begin
+                q_erridx <= idx;
+                q_rbuf   <= c_rdata;
+                q_ebuf   <= c_exp;
+              end
+              if (q_errcnt != 32'hFFFF_FFFF) q_errcnt <= q_errcnt + 1'b1;
             end
-            if (q_errcnt != 32'hFFFF_FFFF) q_errcnt <= q_errcnt + 1'b1;
           end
           st <= S_PRE;
         end
 
         S_PRE: begin
           cmd_slot0(1'b0, {C_PRE, 14'b0}, c_ba, c_bg);
-          cnt  <= 8'(TRP - 1);
-          idx  <= idx + 1'b1;
-          left <= left - 1'b1;
-          st   <= S_RP;
+          cnt <= 8'(TRP - 1);
+          if (!c_port) begin
+            idx  <= idx + 1'b1;
+            left <= left - 1'b1;
+          end
+          st <= S_RP;
         end
 
         S_RP: begin
@@ -678,14 +792,21 @@ module ddr_test #(
     end
   end
 
-  // Write data (no reset): valid only with afi_wdata_valid
+  // Write data and data mask (no reset): valid only with afi_wdata_valid.
+  // afi_dm_n bit b*9+k is byte k of beat b (1 = written, DDR4 DM_n)
   always_ff @(posedge afi_clk) begin
-    for (int b = 0; b < 8; b++) afi_wdata[b*72+:72] <= {8'h00, c_wdata[b*64+:64]};
+    for (int b = 0; b < 8; b++) begin
+      afi_wdata[b*72+:72] <= {8'h00, c_wdata[b*64+:64]};
+      afi_dm_n[b*9+:9]    <= {1'b1, c_mask[b*8+:8]};
+    end
   end
+
+  assign port_pop    = st == S_PORT;
+  // A line read while the port was reset is dropped (no stale response)
+  assign port_push   = st == S_CHECK && c_port && port_rst_n;
 
   assign afi_cal_req = 1'b0;
   assign afi_cke     = 4'hF;
   assign afi_rst_n   = 4'hF;
-  assign afi_dm_n    = '1;  // all bytes written
 
 endmodule

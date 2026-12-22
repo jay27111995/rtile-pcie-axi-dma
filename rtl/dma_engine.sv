@@ -4,8 +4,8 @@
 // AXI data width DW (64..1024) for the local and host ports; see "Wide
 // AXI beats" below. Chunks are counted in QWs (8 B) for any DW.
 //
-// Moves `length` bytes (1 .. 4096, byte-exact) between host memory and the
-// local RAM in chunks of up to burst_len beats (8 B each, default 64 =
+// Moves `length` bytes (byte-exact; up to 4 KB for the local RAM, any
+// length for DDR4) between host memory and local memory in chunks of up to burst_len beats (8 B each, default 64 =
 // 512 B). Each chunk is one host request (one MRd / MWr TLP of up to 512 B)
 // and one local AXI burst. A chunk never crosses a 4 KB host address
 // boundary (PCIe 6.0 2.2.7); with ctrl.align64 a chunk that starts inside a
@@ -21,7 +21,8 @@
 //   0x08: status     - [0]=busy, [1]=done, [2]=error (last start refused:
 //                      host_addr[2:0] != local_addr[2:0])
 //   0x10: host_addr  - 64-bit host memory address
-//   0x18: local_addr - 32-bit local RAM address
+//   0x18: local_addr - 34-bit local address: < 4 KB local RAM, bit 33 set:
+//                      DDR4 (8 GB, local 0x2_0000_0000, docs/ddr.md)
 //   0x20: length     - bytes to transfer
 //   0x28: burst_len  - chunk size in QWs of 8 B (1-64, default 64 = 512 B),
 //                      independent of the AXI width DW
@@ -65,7 +66,7 @@ module dma_engine
     input  logic        s_axi_rready,
 
     // AXI4 Master - local RAM (with burst support)
-    output logic [    31:0] m_local_awaddr,
+    output logic [    33:0] m_local_awaddr,
     output logic [     7:0] m_local_awlen,
     output logic [     2:0] m_local_awsize,
     output logic [     1:0] m_local_awburst,
@@ -79,7 +80,7 @@ module dma_engine
     input  logic [     1:0] m_local_bresp,
     input  logic            m_local_bvalid,
     output logic            m_local_bready,
-    output logic [    31:0] m_local_araddr,
+    output logic [    33:0] m_local_araddr,
     output logic [     7:0] m_local_arlen,
     output logic [     2:0] m_local_arsize,
     output logic [     1:0] m_local_arburst,
@@ -132,7 +133,8 @@ module dma_engine
   //=========================================================================
   logic [31:0] ctrl_reg, status_reg;
   logic [63:0] host_addr;
-  logic [31:0] local_addr, length_reg;
+  logic [33:0] local_addr;
+  logic [31:0] length_reg;
   logic [7:0]  burst_len_reg;  // Configurable burst length
   logic [63:0] wb_addr;  // Completion record address
   logic [31:0] wb_seq;  // Completed transfers
@@ -203,7 +205,7 @@ module dma_engine
         case (s_axi_awaddr[7:0])
           8'h00: ctrl_reg <= s_axi_wdata[31:0];
           8'h10: host_addr <= s_axi_wdata;
-          8'h18: local_addr <= s_axi_wdata[31:0];
+          8'h18: local_addr <= s_axi_wdata[33:0];
           8'h20: length_reg <= s_axi_wdata[31:0];
           8'h28:
           burst_len_reg <= (s_axi_wdata[7:0] == 0) ? 8'd1 :
@@ -237,7 +239,7 @@ module dma_engine
           8'h00:   s_axi_rdata <= {32'b0, ctrl_reg};
           8'h08:   s_axi_rdata <= {32'b0, status_reg};
           8'h10:   s_axi_rdata <= host_addr;
-          8'h18:   s_axi_rdata <= {32'b0, local_addr};
+          8'h18:   s_axi_rdata <= {30'b0, local_addr};
           8'h20:   s_axi_rdata <= {32'b0, length_reg};
           8'h28:   s_axi_rdata <= {56'b0, burst_len_reg};
           8'h30:   s_axi_rdata <= wb_addr;
@@ -531,7 +533,7 @@ module dma_h2c
 
     input  logic        start,
     input  logic [63:0] host_addr,
-    input  logic [31:0] local_addr,
+    input  logic [33:0] local_addr,
     input  logic [31:0] length,      // bytes
     input  logic [ 7:0] burst_len,   // QWs per chunk (1-64)
     input  logic        align64,
@@ -553,7 +555,7 @@ module dma_h2c
     output logic          m_host_rready,
 
     // AXI4 Master - write to local
-    output logic [    31:0] m_local_awaddr,
+    output logic [    33:0] m_local_awaddr,
     output logic [     7:0] m_local_awlen,
     output logic [     2:0] m_local_awsize,
     output logic [     1:0] m_local_awburst,
@@ -598,7 +600,7 @@ module dma_h2c
 
   state_e state;
   logic [63:0] cur_host;  // 8-byte aligned
-  logic [31:0] cur_local;  // 8-byte aligned
+  logic [33:0] cur_local;  // 8-byte aligned
   logic [29:0] beats_left;  // QWs left in the transfer
   logic [6:0] chunk;  // QWs in this chunk
   logic [6:0] lim_len, lim_addr, lim_len_r, lim_addr_r;  // chunk limits
@@ -720,7 +722,7 @@ module dma_h2c
         IDLE: begin
           if (start && length > 0) begin
             cur_host <= {host_addr[63:3], 3'b0};
-            cur_local <= {local_addr[31:3], 3'b0};
+            cur_local <= {local_addr[33:3], 3'b0};
             beats_left <= span[32:3];
             first_strb <= 8'hFF << host_addr[2:0];
             last_strb <= (end_off == 3'd0) ? 8'hFF : (8'hFF >> (4'd8 - {1'b0, end_off}));
@@ -738,7 +740,7 @@ module dma_h2c
         CALC_MIN: begin
           chunk <= (lim_len_r < lim_addr_r) ? lim_len_r : lim_addr_r;
           off_h <= lane_of(cur_host);
-          off_l <= lane_of({32'b0, cur_local});
+          off_l <= lane_of({30'b0, cur_local});
           rbeat <= 0;
           state <= CALC_BEATS;
         end
@@ -826,7 +828,7 @@ module dma_h2c
         WR_RESP: begin
           if (m_local_bvalid && m_local_bready) begin
             m_local_bready <= 0;
-            cur_local <= cur_local + {22'b0, chunk, 3'b000};
+            cur_local <= cur_local + {24'b0, chunk, 3'b000};
             if (last_chunk) state <= DONE_STATE;
             else begin
               beats_left <= beats_left - 30'(chunk);
@@ -860,7 +862,7 @@ module dma_c2h
 
     input  logic        start,
     input  logic [63:0] host_addr,
-    input  logic [31:0] local_addr,
+    input  logic [33:0] local_addr,
     input  logic [31:0] length,
     input  logic [ 7:0] burst_len,
     input  logic        align64,
@@ -868,7 +870,7 @@ module dma_c2h
     output logic        done,
 
     // AXI4 Master - read from local
-    output logic [  31:0] m_local_araddr,
+    output logic [  33:0] m_local_araddr,
     output logic [   7:0] m_local_arlen,
     output logic [   2:0] m_local_arsize,
     output logic [   1:0] m_local_arburst,
@@ -927,7 +929,7 @@ module dma_c2h
 
   state_e state;
   logic [63:0] cur_host;  // 8-byte aligned
-  logic [31:0] cur_local;  // 8-byte aligned
+  logic [33:0] cur_local;  // 8-byte aligned
   logic [29:0] beats_left;  // QWs left in the transfer
   logic [6:0] chunk;  // QWs in this chunk
   logic [6:0] lim_len, lim_addr, lim_len_r, lim_addr_r;  // chunk limits
@@ -1048,7 +1050,7 @@ module dma_c2h
         IDLE: begin
           if (start && length > 0) begin
             cur_host <= {host_addr[63:3], 3'b0};
-            cur_local <= {local_addr[31:3], 3'b0};
+            cur_local <= {local_addr[33:3], 3'b0};
             beats_left <= span[32:3];
             first_strb <= 8'hFF << host_addr[2:0];
             last_strb <= (end_off == 3'd0) ? 8'hFF : (8'hFF >> (4'd8 - {1'b0, end_off}));
@@ -1066,7 +1068,7 @@ module dma_c2h
         CALC_MIN: begin
           chunk <= (lim_len_r < lim_addr_r) ? lim_len_r : lim_addr_r;
           off_h <= lane_of(cur_host);
-          off_l <= lane_of({32'b0, cur_local});
+          off_l <= lane_of({30'b0, cur_local});
           rbeat <= 0;
           state <= CALC_BEATS;
         end
@@ -1157,7 +1159,7 @@ module dma_c2h
           if (m_host_bvalid && m_host_bready) begin
             m_host_bready <= 0;
             cur_host <= cur_host + {54'b0, chunk, 3'b000};
-            cur_local <= cur_local + {22'b0, chunk, 3'b000};
+            cur_local <= cur_local + {24'b0, chunk, 3'b000};
             if (last_chunk) state <= DONE_STATE;
             else begin
               beats_left <= beats_left - 30'(chunk);

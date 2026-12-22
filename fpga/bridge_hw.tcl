@@ -55,6 +55,7 @@ add_fileset_file rx_seg_fifo.sv SYSTEM_VERILOG PATH rx_seg_fifo.sv
 add_fileset_file tx_rl_adapter.sv SYSTEM_VERILOG PATH tx_rl_adapter.sv
 add_fileset_file msix_table.sv SYSTEM_VERILOG PATH msix_table.sv
 add_fileset_file ddr_test.sv SYSTEM_VERILOG PATH ddr_test.sv
+add_fileset_file ddr_axi.sv SYSTEM_VERILOG PATH ddr_axi.sv
 
 
 #

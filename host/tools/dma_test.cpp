@@ -6,6 +6,7 @@
 // hardware and the co-simulation through pcie::Device.
 //=============================================================================
 #include "pcie_device.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -19,7 +20,7 @@
 #define DMA_CTRL 0x00       // [0]=start, [1]=dir (0=H2C, 1=C2H), [2]=irq_en
 #define DMA_STATUS 0x08     // [0]=busy, [1]=done
 #define DMA_HOST_ADDR 0x10  // 64-bit host address
-#define DMA_LOCAL_ADDR 0x18 // 32-bit local (RAM) address
+#define DMA_LOCAL_ADDR 0x18 // local address: RAM 0x1000, DDR4 0x2_0000_0000
 #define DMA_LENGTH 0x20     // Transfer length in bytes
 
 // Memory map
@@ -500,6 +501,10 @@ void usage(const char *prog) {
   printf("  compare    Poll vs. MSI-X vs. write-back, both directions\n");
   printf("\nDefault size: 64 bytes, iterations: 10\n");
   printf("IOMMU backend: PCIE_IOMMU=auto|iommufd|container (hardware)\n");
+  printf("  ddr [size] [iters]  DDR4 round trip: host A -> DDR -> host B, "
+         "byte-exact\n");
+  printf("             (default 1 MB; DMA_TEST_DDR=N: DDR offset, "
+         "DMA_TEST_OFFSET: byte offset)\n");
   printf("h2c/c2h: byte-exact (any size 1-4096), checks bytes outside the "
          "range\n");
   printf(
@@ -700,6 +705,102 @@ bool test_irq_trace(pcie::Device &dev, DmaBuffer &buf, uint32_t size,
 //=============================================================================
 // Main
 //=============================================================================
+// DMA to / from DDR4 (local 0x2_0000_0000, docs/ddr.md): buffer A (pattern)
+// -> DDR (H2C), DDR -> buffer B (C2H). B must equal A in [off, off + size)
+// and keep its 0xEE sentinel in the 64 bytes around it. off from
+// DMA_TEST_OFFSET (host and DDR), DDR base offset from DMA_TEST_DDR.
+#define DDR_LOCAL_BASE 0x200000000ULL
+static int test_ddr(pcie::Device &dev, uint32_t size, int iters) {
+  Bar &bar = dev.bar(0);
+  uint32_t off = test_offset();
+  const char *e = getenv("DMA_TEST_DDR");
+  uint64_t ddr = e ? strtoull(e, nullptr, 0) : 0;
+  size_t bsz = ((size_t)off + size + 64 + 4095) & ~(size_t)4095;
+  auto a = dev.allocDma(bsz, 0x200000000ULL);
+  auto b = dev.allocDma(bsz, 0x300000000ULL);
+  bool hw = a->data() != nullptr;
+  uint8_t *pa = (uint8_t *)a->data(), *pb = (uint8_t *)b->data();
+  printf("=== DDR4 DMA round trip: %u bytes, host +%u, DDR 0x%lx (local 0x%lx) "
+         "===\n",
+         size, off, (unsigned long)(ddr + off),
+         (unsigned long)(DDR_LOCAL_BASE + ddr + off));
+  auto put = [&](DmaBuffer &buf, uint8_t *p, size_t i, uint8_t v) {
+    if (hw)
+      p[i] = v;
+    else {
+      uint64_t q = buf.read64(i & ~7ul);
+      int sh = 8 * (i & 7);
+      buf.write64(i & ~7ul, (q & ~(0xFFull << sh)) | ((uint64_t)v << sh));
+    }
+  };
+  auto get = [&](DmaBuffer &buf, uint8_t *p, size_t i) -> uint8_t {
+    return hw ? p[i] : (uint8_t)(buf.read64(i & ~7ul) >> (8 * (i & 7)));
+  };
+  auto run1 = [&](bool c2h, uint64_t host, double *us) -> bool {
+    bar.read64(DMA_STATUS); // clear a stale done latch
+    bar.write64(DMA_HOST_ADDR, host);
+    bar.write64(DMA_LOCAL_ADDR, DDR_LOCAL_BASE + ddr + off);
+    bar.write64(DMA_LENGTH, size);
+    auto t0 = std::chrono::high_resolution_clock::now();
+    bar.write64(DMA_CTRL, CTRL_START | (c2h ? CTRL_C2H : 0) | ctrl_extra());
+    bool done = wait_dma_done(bar, 10000 + (int)(size / 8));
+    *us = std::chrono::duration<double, std::micro>(
+              std::chrono::high_resolution_clock::now() - t0)
+              .count();
+    uint64_t st = bar.read64(DMA_STATUS);
+    bar.write64(DMA_CTRL, 0);
+    if (!done || (st & 4)) {
+      printf("  [X] %s: %s (status 0x%lx)\n", c2h ? "C2H" : "H2C",
+             done ? "error bit" : "timeout", st);
+      return false;
+    }
+    return true;
+  };
+  bool ok = true;
+  double t_h2c = 0, t_c2h = 0;
+  for (int it = 0; it < iters && ok; it++) {
+    uint8_t salt = (uint8_t)(it * 37 + 11);
+    for (size_t i = 0; i < bsz; i++) {
+      put(*a, pa, i, (uint8_t)((i * 131 + (i >> 9) * 7 + salt) & 0xFF));
+      put(*b, pb, i, 0xEE);
+    }
+    double us;
+    ok &= run1(false, a->iova() + off, &us);
+    t_h2c += us;
+    if (!ok)
+      break;
+    ok &= run1(true, b->iova() + off, &us);
+    t_c2h += us;
+    if (!ok)
+      break;
+    int shown = 0;
+    size_t lo = off >= 64 ? off - 64 : 0,
+           hi = std::min(bsz, (size_t)off + size + 64);
+    for (size_t i = lo; i < hi; i++) {
+      uint8_t exp =
+          (i >= off && i < (size_t)off + size) ? get(*a, pa, i) : 0xEE;
+      uint8_t got = get(*b, pb, i);
+      if (got != exp) {
+        if (shown++ < 5)
+          printf("  [X] iter %d: byte +0x%zx = 0x%02x, expected 0x%02x%s\n", it,
+                 i, got, exp,
+                 (i >= off && i < (size_t)off + size) ? ""
+                                                      : " (outside the range)");
+        ok = false;
+      }
+    }
+  }
+  if (ok) {
+    double mb = size / 1e6;
+    printf(
+        "  H2C %.1f us (%.0f MB/s), C2H %.1f us (%.0f MB/s), average of %d\n",
+        t_h2c / iters, mb / (t_h2c / iters / 1e6), t_c2h / iters,
+        mb / (t_c2h / iters / 1e6), iters);
+  }
+  printf("  %s\n", ok ? "[OK] PASS" : "[X] FAIL");
+  return ok ? 0 : 1;
+}
+
 static int run(int argc, char *argv[]) {
   if (argc < 2) {
     usage(argv[0]);
@@ -712,6 +813,13 @@ static int run(int argc, char *argv[]) {
   int iters = (argc > 4) ? atoi(argv[4]) : 10;
   if (iters < 1)
     iters = 1;
+
+  if (strcmp(cmd, "ddr") == 0) {
+    auto dev = pcie::Device::open(deviceStr);
+    return test_ddr(
+        *dev, (argc > 3) ? (uint32_t)strtoul(argv[3], nullptr, 0) : 1048576,
+        (argc > 4) ? iters : 1);
+  }
 
   if (size > RAM_SIZE) {
     printf("Size %u exceeds RAM size %d, clamping.\n", size, RAM_SIZE);

@@ -14,6 +14,7 @@ verilator --cc --exe --build --trace --top-module top -GDMA_DATA_W=${DMA_W:-512}
     ../rtl/pcie_axi_bridge.sv \
     ../rtl/msix_table.sv \
     ../rtl/ddr_test.sv \
+    ../rtl/ddr_axi.sv \
     ../rtl/top.sv \
     tb_rtile.cpp \
     -o tb_rtile
