@@ -1,4 +1,5 @@
 #include "Vtop.h"
+#include "ddr4_model.h"
 #include "rtile_model.h"
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +14,24 @@ Vtop *dut;
 VerilatedVcdC *trace = nullptr;
 int cycle = 0;
 rtile::MemMap host_mem; // QW-addressed host memory
+
+// DDR4 channel behind ddr_test (AFI PHY + device model). afi_clk runs at
+// 3 ns against the 2 ns core clock: 0.5 ns steps, afi toggles every 3.
+ddr4::Model ddr_m;
+static uint64_t afi_ph = 0;
+static void afi_steps(int n) {
+  for (int i = 0; i < n; i++) {
+    if (++afi_ph % 3 != 0)
+      continue;
+    dut->afi_clk = !dut->afi_clk;
+    dut->eval();
+    if (dut->afi_clk && dut->afi_reset_n) {
+      ddr_m.afi_edge(dut);
+      dut->ddr_local_cal_success = dut->afi_cal_success;
+      dut->eval();
+    }
+  }
+}
 
 // Host -> DUT segment beats (top's RX port is one 256-bit segment per cycle;
 // a TLP longer than 8 DW arrives as a header beat followed by data beats)
@@ -197,11 +216,13 @@ void tick() {
              cycle, p.h_init, p.d_init, p.h_upd, p.d_upd, p.h_cnt, p.d_cnt);
     dut->tx_st_ready = !(tx_bp_pct > 0 && (int)(tb_rand() % 100) < tx_bp_pct);
   }
+  afi_steps(2);
   dut->clk = 0;
   dut->eval();
   tx_accept();
   if (trace)
     trace->dump(cycle * 10);
+  afi_steps(2);
   dut->clk = 1;
   dut->eval();
   if (trace)
@@ -412,7 +433,7 @@ void msix_program(int v, uint64_t addr, uint32_t data, bool masked) {
     tick();
 }
 
-void dma_start(uint64_t host, uint32_t local, uint32_t len, uint32_t ctrl) {
+void dma_start(uint64_t host, uint64_t local, uint32_t len, uint32_t ctrl) {
   send_mwr(0x0010, host);
   for (int i = 0; i < 5; i++)
     tick();
@@ -456,10 +477,15 @@ int main(int argc, char **argv) {
   dut->tx_dcrdt_update = 0;
   dut->link_up = 1;
   dut->ltssm_state = 0x11;
+  dut->afi_reset_n = 0;
+  dut->afi_wlat = ddr_m.wlat;
+  dut->ddr_pll_locked = 1;
+  dut->ddr_local_reset_done = 1;
 
   for (int i = 0; i < 10; i++)
     tick();
   dut->rst_n = 1;
+  dut->afi_reset_n = 1;
   for (int i = 0; i < 50; i++)
     tick();
 
@@ -1144,9 +1170,11 @@ test13:
     ok &= wait_cpld_any(0x68, &q) && q == 0;
     send_mrd(0xF008, 0x69);
     ok &= wait_cpld_any(0x69, &q) && q == 0;
-    // 0x9000: DDR test STATUS, 0 without an EMIF (not calibrated, idle)
+    // 0x9000: DDR test STATUS: PLL, reset done, cal_success (local / AFI)
+    // and ready once the DDR model has calibrated, afi_wlat of the model
     send_mrd(0x9000, 0x6A);
-    ok &= wait_cpld_any(0x6A, &q) && q == 0;
+    ok &= wait_cpld_any(0x6A, &q) && (q & 0x7F) == 0x57 &&
+          ((q >> 16) & 0x3F) == (uint64_t)ddr_m.wlat;
     if (ok) {
       printf("  [OK] PASS\n");
       pass++;
@@ -1814,6 +1842,100 @@ test13:
         pass++;
       } else {
         printf("  [X] FAIL\n");
+        fail++;
+      }
+    }
+
+    // Test 32: DMA to / from the DDR4 window (local address bit 33,
+    // ddr_test DMA port, tb/ddr4_model.h): byte-exact both ways with 16
+    // guard bytes, sizes 1 B - 64 KB, host and local lanes differ
+    printf("Test 32: DMA to / from DDR4 (local 0x2_0000_0000)\n");
+    {
+      const uint64_t DDR = 0x200000000ULL;
+      struct C {
+        uint32_t len;
+        uint64_t h, l;
+      };
+      const C cs[] = {
+          {1, 0x1F0000003ULL, 0x3},        {7, 0x1F0001001ULL, 0x1041},
+          {64, 0x1F0002000ULL, 0x2000},    {100, 0x1F0003008ULL, 0x3048},
+          {511, 0x1F0004005ULL, 0x4FC5},   {4096, 0x1F0010000ULL, 0x10000},
+          {5000, 0x1F0020006ULL, 0x2003E}, {20000, 0x1F0030000ULL, 0x31FC0},
+          {65536, 0x1F0040000ULL, 0x80000}};
+      bool ok = true;
+      int runs = 0;
+      for (const C &c : cs) {
+        for (int dir = 0; dir < 2 && ok; dir++) {
+          bool c2h = dir == 1;
+          pat_seed++;
+          if (!c2h) {
+            for (uint64_t a = c.h - 16; a < c.h + c.len + 16; a++)
+              host_put(a, (a >= c.h && a < c.h + c.len) ? pat(a) : 0x55);
+            for (uint64_t a = c.l - 16; a < c.l + c.len + 16; a++)
+              ddr_m.put(a, 0x5A);
+          } else {
+            for (uint64_t a = c.l; a < c.l + c.len; a++)
+              ddr_m.put(a, pat(c.h + (a - c.l)));
+            for (uint64_t a = c.h - 16; a < c.h + c.len + 16; a++)
+              host_put(a, 0xEE);
+          }
+          for (int i = 0; i < 20; i++)
+            tick();
+          dma_start(c.h, DDR + c.l, c.len, c2h ? 0x3 : 0x1);
+          uint64_t st = wait_done(400000);
+          std::string why;
+          if (!(st & 2) || (st & 4))
+            why = "not done or error";
+          // Posted DDR writes: wait until no more lines land
+          for (int quiet = 0, t = 0; !c2h && quiet < 400 && t < 200000; t++) {
+            int w = ddr_m.writes;
+            tick();
+            quiet = (ddr_m.writes == w) ? quiet + 1 : 0;
+          }
+          if (c2h) {
+            for (uint64_t a = c.h - 16; why.empty() && a < c.h + c.len + 16;
+                 a++) {
+              uint8_t exp = (a >= c.h && a < c.h + c.len) ? pat(a) : 0xEE;
+              if (host_get(a) != exp) {
+                char m[96];
+                snprintf(m, sizeof(m),
+                         "host byte 0x%lx = 0x%02x, expected 0x%02x",
+                         (unsigned long)a, host_get(a), exp);
+                why = m;
+              }
+            }
+          } else {
+            for (uint64_t a = c.l - 16; why.empty() && a < c.l + c.len + 16;
+                 a++) {
+              uint8_t exp =
+                  (a >= c.l && a < c.l + c.len) ? pat(c.h + (a - c.l)) : 0x5A;
+              if (ddr_m.get(a) != exp) {
+                char m[96];
+                snprintf(m, sizeof(m),
+                         "DDR byte 0x%lx = 0x%02x, expected 0x%02x",
+                         (unsigned long)a, ddr_m.get(a), exp);
+                why = m;
+              }
+            }
+          }
+          runs++;
+          bool r = why.empty() && check_tlps("ddr");
+          if (!r)
+            printf("    %s %u B host 0x%lx DDR 0x%lx: %s\n",
+                   c2h ? "C2H" : "H2C", c.len, (unsigned long)c.h,
+                   (unsigned long)c.l, why.c_str());
+          ok &= r;
+        }
+      }
+      ok &= ddr_m.violations == 0;
+      if (ok) {
+        printf("  [OK] PASS (%d transfers, %d DDR line writes / %d reads, no "
+               "DDR4 timing "
+               "violation)\n",
+               runs, ddr_m.writes, ddr_m.reads);
+        pass++;
+      } else {
+        printf("  [X] FAIL (DDR4 violations %d)\n", ddr_m.violations);
         fail++;
       }
     }
