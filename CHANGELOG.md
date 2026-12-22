@@ -21,6 +21,18 @@ PHY-only mode; calibration and all 8 GB hardware-verified on build 0x32
   checks pass, calibration OK, `ddr sweep` (16 row bits, as the preset),
   8 GB x 3 seeds with 0 errors.
   - **SOF:** `pcie-bridge-revid-0x32-w512-git-v1.0-79-g037d86b-dirty-md5-66e66e187ed7004abb2f4db132bd8cef.sof`
+- DMA to / from DDR4: local address 34 bits, local bit 33 selects the
+  DDR4 (8 GB at 0x2_0000_0000); `ddr_axi` (AXI bursts of any DMA width
+  to 64 B lines with byte masks, two dual-clock FIFOs) feeds the bring-up
+  sequencer, partial writes through the DDR4 data mask. Both FIFO sides
+  reset together (vfio resets the core on every open, not the EMIF).
+  `dma_test <dev> ddr [size] [iters]` (host -> DDR -> host round trip).
+  Shared PHY + DDR4 model (`tb/ddr4_model.h`): `tb_ddr` 37 checks,
+  `tb_rtile` test 32. Builds 0x33-0x36: implicit nets, timing and the
+  reset bug (see [DDR4](docs/ddr.md)). Build 0x37: all checks pass,
+  45/45 small and 64 KB - 64 MB round trips byte-exact; H2C 620 MB/s,
+  C2H 512 MB/s (bring-up sequencer).
+  - **SOF:** `pcie-bridge-revid-0x37-w512-git-v1.0-79-g037d86b-dirty-md5-b4d52abad30b374d5bf0e4f67063a142.sof`
 
 ## v5.0 - unreleased (512 B TLPs, TX credit checks, configurable DMA width)
 

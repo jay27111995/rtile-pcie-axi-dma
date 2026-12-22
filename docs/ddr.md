@@ -1,8 +1,10 @@
 # DDR4 Memory (plan)
 
 Status: bring-up test block hardware-verified on build 0x32 (512-bit):
-calibration passes, all 8 GB written and read back without errors. The
-memory controller is still a plan. Goal: DMA between host
+calibration passes, all 8 GB written and read back without errors. DMA
+between host and DDR4 hardware-verified on build 0x37 (byte-exact, 1 B -
+64 MB across the 8 GB; 620 / 512 MB/s through the bring-up sequencer).
+The memory controller is still a plan. Goal: DMA between host
 memory and the board's on-board DDR4, for transfers far larger than the
 4 KB local RAM, with our own DDR4 controller on Intel's hard PHY.
 
@@ -60,6 +62,72 @@ page and the EMIF pins.
 
 Throughput is that of the test sequence (open, access, close one row per
 64 B burst), not of the memory: DDR4-2666 x64 peaks at 21.3 GB/s.
+
+## DMA to DDR4 (step 1: through the bring-up sequencer)
+
+The DMA engine's local port reaches the DDR4 for local addresses with bit
+33 set: the 8 GB at local `0x2_0000_0000` (DDR byte = local - 0x2_0000_0000).
+Below 4 KB it is the local RAM as before. Lengths above 4 KB work for DDR
+(the length register is 32-bit).
+
+| Part | Change |
+|------|--------|
+| `rtl/dma_engine.sv` | local address 32 -> 34 bits (register 0x18) |
+| `rtl/top.sv` | local-port split on address bit 33; W / B and R target kept from the address handshake until B / the last R beat |
+| `rtl/ddr_axi.sv` (new) | core-clock AXI slave (any DMA width 64-1024): W beats merged into 64 B lines with a byte mask, read bursts split into lines (at most 16 in flight); two dual-clock FIFOs (request core -> afi, read data afi -> core) |
+| `rtl/ddr_test.sv` | the sequencer serves the line requests between BAR jobs (same line map as the pattern test); partial writes through the DDR4 data mask (`afi_dm_n`); line counters PORTWR / PORTRD at 0x060 / 0x068 |
+| `fpga/ddr_test.sdc` | FIFO storage (`xmem`) cut |
+| `dma_test <dev> ddr [size] [iters]` | round trip host A -> DDR -> host B, byte-exact, sentinel around B, MB/s per direction |
+
+- B is returned once the lines are queued (posted); a following read is
+  queued behind them, so it sees the data.
+- Throughput is that of the bring-up sequencer (one row open / access /
+  close per 64 B line); the controller (below) comes next.
+
+### Hardware bring-up of the DMA port (builds 0x33-0x37)
+
+| Build | Result | Cause and fix |
+|-------|--------|---------------|
+| 0x33 | DMA to DDR went to the local RAM (DDR line counters 0) | `aw_ddr` / `ar_ddr` / `w_ddr` / `r_ddr` used in the `ddr_test` instance before their declaration: Quartus made them implicit 1-bit nets and ignored the later `wire ... =` (warning 16746; Verilator resolves forward references). Declared before use; builds now list 16746 warnings after synthesis |
+| 0x34 | setup -5 ps (3 endpoints) | local read data mux into the DMA engine's buffer RAM, 512-bit write data into the request FIFO RAM: R-channel register slice in `top`, registered FIFO write in `ddr_axi` |
+| 0x35 / 0x36 | writes correct, multi-line reads wrong (stale data, 48 of 64 lines read for 4 KB, timeouts) | every device open (vfio) resets the core through the PCIe link reset; the EMIF afi domain keeps running, so the two pointers of each `ddr_axi` FIFO disagreed afterwards. Both FIFO sides now reset when either reset asserts (each synchronized into the other clock); the sequencer ignores the port while it is in reset. `tb_ddr` test 10 (core-only reset during DMA-port traffic) fails without the fix. 0x36 also moved the FIFO storage from M20K to registers (`ramstyle = "logic"`, show-ahead read) |
+| **0x37** | **all pass** | |
+
+0x37 (setup 0.000 ns core / +0.481 ns afi_clk), 2026-12-22:
+
+| Test | Result |
+|------|--------|
+| Existing checks (self-test, polled 98, MSI-X / write-back 14, byte-exact 216) | pass, no AER |
+| H2C, then BAR read of every DDR line, then C2H (8 B - 4 KB, offsets 0 / 8 / 37) | write and read path byte-exact, all lines requested |
+| `dma_test ddr` round trip, sizes 1 B - 4 KB x offsets 0, 3, 8, 37, 60 (3 each) | 45 / 45 |
+| `dma_test ddr` 64 KB - 64 MB, DDR offsets 0 - 0x1FC000000 (end of the 8 GB), byte offsets 0 / 3 / 5 | all pass |
+| `ddr test` 8 GB pattern after the DMA runs | 0 errors |
+
+Throughput (512 B TLPs, polled, 3 runs, NUMA pinned): H2C to DDR 620 MB/s
+(1 MB: 1.69 ms; 16 MB: 27 ms), C2H from DDR 512 MB/s (1 MB: 2.05 ms).
+This is the bring-up sequencer (one row open / access / close per 64 B
+line, one line at a time): 64 B / 512 MB/s = 125 ns per line, about 42
+afi cycles. The DDR4 itself peaks at 21.3 GB/s; the controller is next.
+
+Loading a SOF (no scripts; the board is shared, booked with
+`/var/lock/BOOKED`):
+
+| Step | Command |
+|------|---------|
+| Book | `[ -e /var/lock/BOOKED ] \|\| echo $USER > /var/lock/BOOKED` (and check the owner) |
+| Remove the endpoint | `echo 1 \| sudo tee /sys/bus/pci/devices/0000:b1:00.0/remove` |
+| Link disable (root port) | `sudo setpci -s 0000:b0:02.0 CAP_EXP+0x10.B=0x50` |
+| Program | `quartus_pgm -c 1 -m jtag -o "p;<sof>@1"` |
+| Link enable | `sudo setpci -s 0000:b0:02.0 CAP_EXP+0x10.B=0x40` |
+| Rescan | `echo 1 \| sudo tee /sys/bus/pci/rescan` (`lspci -s b1:00.0`: rev = build) |
+| Bind | `modprobe vfio-pci`; `echo vfio-pci > .../0000:b1:00.0/driver_override`; `echo 0000:b1:00.0 > /sys/bus/pci/drivers/vfio-pci/bind` |
+| Unbook | `rm /var/lock/BOOKED` (own booking only) |
+
+Simulation: `tb/ddr4_model.h` (PHY + DDR4 model, shared) runs in `tb_ddr`
+(34 checks, incl. AXI bursts with partial strobes, more lines than the FIFO,
+read after write) and in `tb_rtile` (test 32: H2C and C2H to DDR, 1 B -
+64 KB, host and local lanes differ, 16 guard bytes, no DDR4 timing
+violation; 32/32 at widths 64, 128, 256, 512, 1024).
 
 ## Hardware
 

@@ -287,7 +287,9 @@ Expected output: All tests pass with 0 failures.
 - [ ] **DMA interrupt support** - MSI-X implemented in v3 (simulation verified); hardware test pending
 - [x] **CplD RCB splitting** - BAR read completions split at the 64 B RCB (simulation verified; hardware pending, build 0x1D)
 - [ ] **run_burst_test.sh does not build** - `tb_axi_ram.cpp` writes a VCD but the script has no `--trace`; with `--trace` added 10 of 11 tests fail (stale against axi_ram.sv, also at the v3 HEAD)
-- [ ] **Larger DMA transfers** - Currently limited to 4KB RAM, could add scatter-gather for bigger transfers
+- [x] **Larger DMA transfers** - DMA to / from the on-board DDR4 (8 GB at local 0x2_0000_0000), hardware-verified 1 B - 64 MB on build 0x37 ([DDR4](ddr.md))
+- [ ] **DDR4 controller** - DMA to DDR runs through the bring-up sequencer (one row open / access / close per 64 B line, one line at a time): H2C 620 MB/s, C2H 512 MB/s against 21.3 GB/s peak. Next: keep rows open, back-to-back bursts across bank groups, pipelined commands ([DDR4](ddr.md#design))
+- [ ] **DDR4 channel 1** - second on-board 8 GB channel (comp1), same IP and test block
 
 ### Performance Improvements (see [Performance](performance.md))
 
@@ -295,3 +297,4 @@ Expected output: All tests pass with 0 failures.
 2. **Multiple outstanding transactions** - Issue multiple MRd requests with tag tracking
 3. **Wider datapath** - done in v5: configurable DMA datapath width, 512 bits meets timing at 500 MHz ([DMA Datapath Width](axi-width.md))
 4. **Scatter-gather DMA** - Descriptor-based transfers for zero-copy I/O
+5. **DDR4 controller** - see the TODO above; the DMA path to DDR is limited to ~0.5-0.6 GB/s by the bring-up sequencer
