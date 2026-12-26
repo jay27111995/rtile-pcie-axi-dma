@@ -1,0 +1,281 @@
+# DMA Engine: Specification
+
+What the DMA engine (`rtl/dma_engine.sv`) does as seen from outside: host
+software and the integrating design. How it is built inside is in the
+[micro-architecture](dma-engine-mas.md).
+
+## 1. Overview
+
+### 1.1 Purpose and features
+
+The engine copies bytes between host memory (through the PCIe bridge) and
+local memory on the FPGA (the 4 KB on-chip RAM or the 8 GB DDR4).
+
+- Two directions: **H2C** (host to card) and **C2H** (card to host)
+- Byte-exact lengths, 1 byte up to 2^32 - 1 bytes (local RAM: up to 4 KB)
+- Transfers split into chunks of up to 512 bytes, one PCIe request each,
+  never crossing a 4 KB host address boundary
+- Completion by polling, MSI-X interrupt, or a record written to host memory
+- Configurable datapath width (64 to 1024 bits)
+
+### 1.2 Block diagram
+
+```
+          BAR0 0x0000 (registers)
+                  │
+ ┌────────────────┴─────────────────┐
+ │ dma_engine                       │
+ │   registers, start, completion   │
+ │   ┌─────────┐     ┌─────────┐    │
+ │   │ dma_h2c │     │ dma_c2h │    │
+ │   └─────────┘     └─────────┘    │
+ └──────┬───────────────────┬───────┘
+   host port            local port
+   (to the bridge,      (local RAM or DDR4,
+    MRd / MWr TLPs)      AXI bursts)
+```
+
+### 1.3 Not supported
+
+- **More than one transfer at a time:** one transfer runs; there is no
+  queue of jobs (see 7.2).
+- **Scatter-gather:** each transfer is one contiguous host range and one
+  contiguous local range.
+- **Different byte offsets:** host and local address must have the same
+  offset inside 8 bytes (see 5.2).
+- **Error responses:** AXI `bresp` / `rresp` are not checked.
+
+## 2. Parameters
+
+### 2.1 `DW`: datapath width
+
+Data width of the local and host ports in bits: 64, 128, 256, 512 or 1024
+(set by `DMA_DATA_W` in `top`, default 512). A beat carries `DW / 64`
+QWs (8-byte words). The register interface stays 64-bit.
+
+### 2.2 `DEFAULT_BURST_LEN`
+
+Chunk size after reset in QWs: 64 (512 bytes).
+
+## 3. Interfaces
+
+### 3.1 Register slave
+
+AXI-Lite style, 64-bit data, one access at a time, BAR0 offsets
+`0x00`-`0x48` (see 4). Unknown offsets read `0xDEAD_DEAD`; writes to them
+are ignored.
+
+### 3.2 Local master
+
+AXI4 master, `DW` bits, 34-bit address, to the local memories.
+
+| Local address | Target |
+|---------------|--------|
+| bit 33 = 0 | 4 KB local RAM; only bits 11:0 are used, so other addresses alias into the 4 KB |
+| bit 33 = 1 | DDR4 channel 0, byte = address - `0x2_0000_0000` (8 GB) |
+
+### 3.3 Host master
+
+AXI4 master, `DW` bits, 64-bit address, to the PCIe bridge. One AXI burst
+becomes one PCIe request (MRd for reads, MWr for writes). `aruser` /
+`awuser` (7 bits) carry the exact number of QWs of the request (1-64),
+since a beat can be partly used.
+
+### 3.4 Interrupt request
+
+`irq_req`: one-cycle pulse to the MSI-X block, vector 0 (see 6.2).
+
+### 3.5 AXI features used
+
+| Feature | Use |
+|---------|-----|
+| Burst type | INCR only |
+| Burst size | always the full beat (`DW / 8` bytes) |
+| Burst length | up to `512 / (DW / 8)` beats, plus one when the chunk starts inside a beat (`DW` > 64): at most 64 beats at 64 bits, 9 at 512 bits |
+| Outstanding transactions | one per port |
+| Write order | address (AW) before data (W) on the host port |
+| Write strobes | used for the first and last bytes of a transfer, and for unused lanes |
+| Responses | waited for, but `bresp` / `rresp` not checked |
+
+## 4. Register map
+
+### 4.1 Summary
+
+| Offset | Register | Access | Reset |
+|--------|----------|--------|-------|
+| `0x00` | `ctrl` | RW | 0 |
+| `0x08` | `status` | RO, read clears `done` | 0 |
+| `0x10` | `host_addr` | RW, 64 bits | 0 |
+| `0x18` | `local_addr` | RW, 34 bits | 0 |
+| `0x20` | `length` | RW, 32 bits | 0 |
+| `0x28` | `burst_len` | RW, 8 bits | 64 |
+| `0x30` | `wb_addr` | RW, 64 bits | 0 |
+| `0x38` | `wb_seq` | RO, 32 bits | 0 |
+| `0x40` | TX credit status | RO | - |
+| `0x48` | TLPs before credit init | RO | - |
+
+### 4.2 `ctrl` (0x00)
+
+| Bits | Field | Access | Description | Sampled |
+|------|-------|--------|-------------|---------|
+| 0 | `start` | RW, self-clearing | 1 starts a transfer. Cleared by hardware when it starts. Written while busy: stays 1 and the transfer starts when the engine is free | - |
+| 1 | `dir` | RW | 0 = H2C, 1 = C2H | at start |
+| 2 | `irq_en` | RW | 1 = MSI-X vector 0 on completion | at completion |
+| 3 | `wb_en` | RW | 1 = completion record to `wb_addr` | at completion |
+| 4 | `align64` | RW | 1 = the first chunk ends on a 64-byte host boundary | per chunk |
+| 31:5 | - | RO | reserved, write 0 | - |
+
+### 4.3 `status` (0x08)
+
+| Bits | Field | Description |
+|------|-------|-------------|
+| 0 | `busy` | a transfer, or its completion record, is in progress |
+| 1 | `done` | a transfer has finished since the last read of `status`; reading `status` clears it |
+| 2 | `error` | the last start was refused (see 7.1); cleared by the next accepted start |
+
+### 4.4 `host_addr`, `local_addr`, `length` (0x10, 0x18, 0x20)
+
+Host byte address (64 bits), local byte address (34 bits, see 3.2) and
+length in bytes (32 bits). Sampled at start.
+
+### 4.5 `burst_len` (0x28)
+
+Maximum chunk size in QWs. Written values are clamped: 0 becomes 1,
+values above 64 become 64.
+
+| Value | Chunk |
+|-------|-------|
+| 64 | 512 bytes (default) |
+| 16 | 128 bytes |
+| 4 | 32 bytes |
+
+### 4.6 `wb_addr`, `wb_seq` (0x30, 0x38)
+
+`wb_addr`: host address of the 8-byte completion record (see 6.3).
+`wb_seq`: number of finished transfers (refused starts included); counts
+up by one per transfer and wraps after 2^32.
+
+### 4.7 TX credit status (0x40, 0x48)
+
+Passed through from the PCIe bridge, see
+[Variable-Length TLPs](variable-tlp.md).
+
+## 5. Operation
+
+### 5.1 Starting a transfer
+
+1. Wait until the previous transfer has finished (see 6).
+2. Write `host_addr`, `local_addr` and `length`.
+3. Optionally write `wb_addr` and `burst_len`.
+4. Write `ctrl` with `start` = 1 and the wanted `dir`, `irq_en`, `wb_en`,
+   `align64`.
+
+### 5.2 Rules
+
+| Rule | If broken |
+|------|-----------|
+| `host_addr[2:0]` = `local_addr[2:0]` | start refused (see 7.1) |
+| `length` > 0 | `start` is cleared, nothing happens, no completion |
+| previous transfer finished | see 7.2 |
+| local RAM: `local_addr[11:0] + length` <= 4096 | not supported: addresses past 4 KB alias into the RAM |
+
+### 5.3 Chunks on PCIe
+
+A transfer is split into chunks; each chunk is one PCIe request (MRd for
+H2C, MWr for C2H) and one AXI burst on the local port. The chunk size is
+the smallest of:
+
+1. `burst_len` QWs
+2. the QWs left in the transfer
+3. the QWs to the next 4 KB host boundary (PCIe Base Spec 6.0 2.2.7)
+4. with `align64`, for a chunk starting inside a 64-byte block: the QWs
+   to the end of that block
+
+Example: 2000 bytes at host `0x1F00`: 256 + 512 + 512 + 512 + 208 bytes.
+
+## 6. Completion
+
+A transfer is complete when its data has been moved and, with `wb_en`,
+its record has been written. Then `status.done` is set and, with
+`irq_en`, the interrupt is sent.
+
+### 6.1 Polling
+
+Read `status` until `done` = 1. Reading `status` clears `done`, so read it
+once before starting to clear an old `done`.
+
+### 6.2 Interrupt
+
+With `irq_en`: one MSI-X message on vector 0 per transfer, sent after
+`done` is set.
+
+### 6.3 Completion record
+
+With `wb_en`: one 8-byte write to `wb_addr` after the data.
+
+| Bits | Field |
+|------|-------|
+| 63:32 | `wb_seq` after this transfer |
+| 31:3 | 0 |
+| 2 | error (start refused) |
+| 1 | `dir` |
+| 0 | 1 |
+
+To recognize the new record: read `wb_seq` before the start (value N),
+clear the record, and wait for a record with sequence N + 1.
+
+### 6.4 Order of events
+
+1. Data moved: C2H data written to the host (posted), or H2C data
+   written to local memory (write response received)
+2. With `wb_en`: record handed to the bridge; for C2H it follows the data
+   writes on the link (posted ordering)
+3. `status.done` set, `busy` cleared
+4. With `irq_en`: MSI-X message
+
+## 7. Errors and undefined behaviour
+
+### 7.1 Refused start
+
+If `host_addr[2:0]` != `local_addr[2:0]` at start, no data is moved.
+The transfer completes at once with `status.error` = 1, with the
+interrupt and record as requested (record bit 2 = 1).
+
+### 7.2 Register writes while busy
+
+Writes are always accepted.
+
+| Written while busy | Effect on the running transfer |
+|--------------------|--------------------------------|
+| `host_addr`, `local_addr`, `length`, `ctrl.dir` | none (sampled at start) |
+| `ctrl.irq_en`, `ctrl.wb_en`, `wb_addr` | used for the running transfer's completion |
+| `ctrl.align64`, `burst_len` | used for its remaining chunks |
+| `ctrl.start` = 1 | the next transfer starts when this one finishes, with the register values at that moment |
+
+Software should wait for completion before writing any register.
+
+## 8. Performance
+
+### 8.1 Measured
+
+512-bit datapath, 512-byte chunks, NUMA-pinned host tool, CPU at the
+`performance` governor ([Performance](performance.md)).
+
+| Transfer | Build | Time | Throughput |
+|----------|-------|------|------------|
+| C2H 4 KB, local RAM to host | 0x2E | 1.31 us | 3127 MB/s |
+| H2C 4 KB, host to local RAM | 0x2E | 6.70 us | 611 MB/s |
+| C2H 1-64 MB, DDR4 to host | 0x37 | 2.05 ms per MB | 512 MB/s |
+| H2C 1-64 MB, host to DDR4 | 0x37 | 1.69 ms per MB | 620 MB/s |
+
+Completion latency, 4 KB H2C (0x2E): polling 6.79 us, record 6.70 us,
+interrupt 10.08 us.
+
+### 8.2 Limits
+
+| Limit | Cause |
+|-------|-------|
+| H2C | one host read outstanding: each 512-byte chunk waits about 0.8 us for the host's completions |
+| DDR4 paths | the bring-up sequencer: one 64-byte line at a time, row opened and closed per line ([DDR4](ddr.md)) |
+| C2H 4 KB | fixed start and completion cost of about 1 us per transfer |
+| Link | PCIe Gen4 x16 (host limit), about 25-30 GB/s per direction |

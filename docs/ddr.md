@@ -4,7 +4,7 @@ Status: bring-up test block hardware-verified on build 0x32 (512-bit):
 calibration passes, all 8 GB written and read back without errors. DMA
 between host and DDR4 hardware-verified on build 0x37 (byte-exact, 1 B -
 64 MB across the 8 GB; 620 / 512 MB/s through the bring-up sequencer).
-The memory controller is still a plan. Goal: DMA between host
+DDR4 controller (`rtl/ddr4_ctrl.sv`) hardware-verified on builds 0x3A and 0x3C: pattern test 19.1 GB/s, C2H from DDR 3.1 GB/s. Goal: DMA between host
 memory and the board's on-board DDR4, for transfers far larger than the
 4 KB local RAM, with our own DDR4 controller on Intel's hard PHY.
 
@@ -123,11 +123,94 @@ Loading a SOF (no scripts; the board is shared, booked with
 | Bind | `modprobe vfio-pci`; `echo vfio-pci > .../0000:b1:00.0/driver_override`; `echo 0000:b1:00.0 > /sys/bus/pci/drivers/vfio-pci/bind` |
 | Unbook | `rm /var/lock/BOOKED` (own booking only) |
 
+Kernel 7.0: first `echo on | sudo tee /sys/bus/pci/devices/0000:b0:02.0/power/control`
+(see the controller results below), else the rescan restores Link Disable.
+
 Simulation: `tb/ddr4_model.h` (PHY + DDR4 model, shared) runs in `tb_ddr`
 (34 checks, incl. AXI bursts with partial strobes, more lines than the FIFO,
 read after write) and in `tb_rtile` (test 32: H2C and C2H to DDR, 1 B -
 64 KB, host and local lanes differ, 16 guard bytes, no DDR4 timing
 violation; 32/32 at widths 64, 128, 256, 512, 1024).
+
+## DDR4 controller (step 2: `rtl/ddr4_ctrl.sv`)
+
+Replaces the bring-up sequencer inside `ddr_test`. The BAR register map,
+the line address map and the `ddr_axi` port are unchanged; `ddr_test` now
+holds the registers, a job engine (one request per afi cycle, read data
+checked as it returns) and the request mux (a BAR job has priority, the
+DMA port waits while it runs).
+
+| Part | Behavior |
+|------|----------|
+| Requests | 64 B line, `{bg, ba, row, col, write, data, mask}`, valid / ready into a 4-entry FIFO, served in order |
+| Bank state | open row per bank (16), open-page policy: a row stays open until a request needs another row in that bank or a refresh |
+| Commands | one per afi cycle, all in slot 0; head of the FIFO: RD / WR on a hit, PRE on a miss, ACT on a closed bank |
+| Timing | one down-counter per rule in afi cycles: per bank tRCD, tRP / tRC / tRFC (next ACT), tRAS / tRTP / write recovery (next PRE); per bank group tRRD_L, tCCD_L, tWTR_L; global tRRD_S, tCCD_S, tWTR_S, tRTW, tFAW (ring of the last 4 ACTs) |
+| Write data | 8-entry ring, leaves `afi_wlat` cycles after its WR; DQS preamble one cycle before, ODT while writes are pending (needs `afi_wlat` >= 1, hardware 2) |
+| Reads | up to 24 in flight, tags in order, one response per `afi_rdata_valid`; a read without data for 255 cycles answers all ones with a timeout flag |
+| Refresh | every 2500 afi cycles (7.5 us): new commands stop, precharge all once tRAS / tRTP / write recovery have passed, REF, tRFC |
+
+Not yet (step 3): look-ahead past the head (ACT / PRE for the next
+requests while the head waits), so a row miss costs tRP + tRCD only once
+per bank instead of per request in order. tRRD_L, tFAW and tRC can not be
+violated in order (ACTs are at least tRCD + one column apart); they gate
+commands once the look-ahead exists.
+
+Simulation:
+- `tb/tb_ctrl.cpp` (`run_ctrl.sh`, afi_wlat 1 / 2 / 3): the controller
+  alone, streams in an open row, one bank group, 40 000 random requests
+  in 4 rows x 16 banks x 8 columns (row misses, turnarounds, partial
+  masks), read timeout, refresh under load; read data against a shadow
+  memory in order; 10 checks. Mutations (each timing parameter set to 1)
+  of tRCD, tRP, tRAS, tRTP, write recovery, tCCD_L, tWTR_S, tWTR_L, tRTW,
+  tRFC and the read depth are caught.
+- `tb/ddr4_model.h`: added tRRD_S/L, tCCD_S/L, tWTR_S/L, tRTW, tFAW and
+  column commands in slot 0. Read data is now the line at the RD command
+  (before: at data return, so a WR to the same line issued after tRTW
+  changed the data of an earlier read).
+- `tb_ddr` 37 / 37, `tb_rtile` 32 / 32 at widths 64 - 1024.
+- Pattern test in `tb_ddr`: 1.11 (write) / 1.13 (read + check) afi
+  cycles per 64 B burst, from about 42: about 19 GB/s at 333 MHz.
+
+| Build | Setup (core / afi_clk) | Note |
+|-------|------------------------|------|
+| 0x39 | - / -0.329 ns | request FIFO in RAM: RAM clock-to-out (1.19 ns) + read mux + bank decode + row compare + timing gates in one afi cycle. Head request in registers, FIFO in registers, row hit compared when the head loads (`h_match`) |
+| 0x3A | -0.006 / +0.165 ns | afi_clk met (353 MHz); core: `ddr_axi` rvalid -> R slice skid enable in `top` (unchanged logic, 0x38 met with 0.000). Skid entry now loads while empty |
+| 0x3B | -0.186 / +0.172 ns | core: `ddr_axi` request FIFO almost-full (synchronized read pointer -> gray decode -> compare -> read-line counter), unchanged logic. `afull` now registered from the next write pointer, threshold one entry lower |
+| **0x3C** | **0.000 / +0.155 ns** | met on all clocks (hold, recovery, removal, DDR too); no implicit nets (16746) |
+
+### Hardware results (build 0x3A, 2026-12-25)
+
+| Test | Result |
+|------|--------|
+| Existing checks (`dump_debug test`, `dma_test all`, MSI-X 10 / 10) | pass, no AER |
+| `ddr status` / `ddr rw` / `ddr sweep` | calibrated, afi_wlat 2, 334.1 MHz; all correct, only row bit 16 aliases |
+| `ddr test` 1 MB | 0 errors, write 19201 MB/s, read + check 18994 MB/s |
+| `ddr test` 8 GB, seeds 0x0123456789ABCDEF, 0xFFFFFFFF00000000, 0x5555AAAA3333CCCC, 0x0F0F0F0F12345678 (the last after the DMA runs) | 0 errors each, write 19100 MB/s, read + check 19150 MB/s |
+| `dma_test ddr` 1 B - 4 KB x offsets 0 / 3 / 37, 64 KB - 64 MB, 64 MB at the end of the 8 GB | all byte-exact |
+
+Throughput (MB/s, 3 runs, NUMA pinned to node 1):
+
+| Path | 0x37 (sequencer) | 0x3A (controller) |
+|------|------------------|-------------------|
+| `ddr test` write / read + check | 753 / 565 | 19100 / 19150 (90 % of 21.3 GB/s) |
+| C2H from DDR, 1 MB / 16 MB | 512 | 3132 / 3144 (same as C2H from the local RAM, 3127) |
+| H2C to DDR, 1 MB / 16 MB | 620 | 629 / 698 (host read latency: one 512 B read at a time) |
+
+0x3C (timing met) repeats it: existing checks, sweep, 8 GB pattern x 3 seeds
+(19100 / 19150 MB/s, 0 errors), `dma_test ddr` small sizes x offsets 12 / 12,
+1 - 64 MB and the end of the 8 GB byte-exact; H2C / C2H 628 / 3135 MB/s
+(1 MB), 625 / 3152 (16 MB); no AER.
+
+C2H is now limited by the PCIe write side, not the DDR. H2C needs several
+host reads in flight (next step for the DMA engine).
+
+Loading a SOF on kernel 7.0 (fpga machine since 2026-12-25): after the
+endpoint is removed the root port runtime-suspends and saves `LnkCtl`
+with Link Disable set; the rescan resumes it and restores the disable, so
+the endpoint never appears (link up at 16 GT/s in between, then 2.5 GT/s,
+`DLActive-`). Keep the port awake before the load sequence (until reboot):
+`echo on | sudo tee /sys/bus/pci/devices/0000:b0:02.0/power/control`.
 
 ## Hardware
 

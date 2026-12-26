@@ -54,9 +54,11 @@ sudo ./dma_test 0000:b1:00.0 h2c 64
 | [Simulation](docs/simulation.md) | Verilator testbench and co-simulation |
 | [FPGA Build](docs/fpga-build.md) | Building and programming the FPGA |
 | [Performance](docs/performance.md) | Measurements, analysis, optimization roadmap |
+| [DMA Engine Spec](docs/dma-engine-spec.md) | DMA engine as seen from outside: interfaces, registers, operation, completion |
+| [DMA Engine Micro-architecture](docs/dma-engine-mas.md) | How the DMA engine is built (in progress) |
 | [DMA Datapath Width](docs/axi-width.md) | Configurable AXI width of the DMA datapath (64-1024 bits) |
 | [Variable-Length TLPs](docs/variable-tlp.md) | TLP sizing rules (PCIe 6.0, R-Tile), design notes and status |
-| [DDR4](docs/ddr.md) | On-board DDR4: bring-up test (hardware-verified), controller plan |
+| [DDR4](docs/ddr.md) | On-board DDR4: own controller on the EMIF hard PHY (19.1 GB/s pattern test, DMA to / from DDR) |
 | [Dev Guide](docs/dev-guide.md) | Development workflow and known issues |
 
 ## Project Structure
@@ -79,18 +81,38 @@ sudo ./dma_test 0000:b1:00.0 h2c 64
 | 0x4000-0x5FFF | AXI Slave Sniffer | 128-entry BAR access trace       |
 | 0x6000-0x7FFF | AXI Master Sniffer| 256-entry DMA trace              |
 | 0x8000-0x8FFF | MSI-X             | Table (0x8000) + PBA (0x8800)    |
-| 0x9000-0x9FFF | DDR4 test         | DDR4 bring-up test ([DDR4](docs/ddr.md)) |
+| 0x9000-0x9FFF | DDR4 test         | DDR4 controller status and pattern test ([DDR4](docs/ddr.md)) |
 
 ## Test Status
 
 | Test Suite | Result |
 |------------|--------|
-| Integration tests | 31/31 PASS (DMA width 64, 128, 256, 512, 1024) |
+| Integration tests | 32/32 PASS (DMA width 64, 128, 256, 512, 1024) |
+| DDR4 test block and DMA port | 37/37 PASS |
+| DDR4 controller (random traffic, afi_wlat 1-3) | 10/10 PASS |
 | DMA burst tests | 13/13 PASS |
 | Regression tests | 7/7 PASS |
 | MSI-X table unit tests | 9/9 PASS |
 
 See [Performance](docs/performance.md) for detailed measurements and benchmarks.
+
+## TODO: documentation cleanup
+
+To bring the docs closer to common industry practice (design work goes
+on in [Dev Guide](docs/dev-guide.md#known-issues--todo)):
+
+- [ ] **Register map as a single source** (SystemRDL or IP-XACT): generate the
+      RTL register blocks, the C header for the host tools and the docs table
+      from one description. Today the map is written by hand in the RTL
+      headers, `host/tools/*.cpp` and the docs.
+- [ ] **Micro-architecture doc per module**: state machines, buffers, clock
+      domains and reset, starting with `dma_engine` (H2C / C2H states,
+      chunking, banked buffers).
+- [ ] **Interface waveforms** (e.g. WaveDrom) for the non-obvious handshakes:
+      CplD to R beats in the bridge, the DMA chunk sequence, the DDR4 AFI
+      write / read timing.
+- [ ] **Verification plan**: features to test, mapped to the existing tests
+      (`tb_rtile`, `tb_ddr`, unit tests, co-sim, hardware checks).
 
 ## License
 

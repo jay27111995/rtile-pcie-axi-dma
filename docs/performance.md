@@ -6,8 +6,8 @@ Performance measurements, analysis, and optimization roadmap for the PCIe-AXI br
 
 | Parameter | Value |
 |-----------|-------|
-| PCIe Generation | Gen5 x16 |
-| Link Speed | 64 GT/s (~63 GB/s theoretical) |
+| PCIe Generation | Gen5 x16 endpoint (R-Tile); the link trains at Gen4 x16 (host Ice Lake root port, max 16 GT/s) |
+| Link Speed | 16 GT/s per lane x16 (Gen4): ~31.5 GB/s per direction after 128b/130b encoding, before TLP overhead (Gen5 would be 32 GT/s, ~63 GB/s) |
 | Clock Frequency | 500 MHz (2 ns/cycle) |
 | AXI Data Width | DMA datapath `DMA_DATA_W`, default 512-bit (64 / 256 / 512 hardware-verified, [DMA Datapath Width](axi-width.md)); BAR access 64-bit |
 | Max Payload Size | 512 bytes (128 DW), DMA `burst_len` 64 (v5; 128 B in v4, 32 B up to v3) |
