@@ -416,7 +416,7 @@ module ddr_async_fifo #(
     input  logic         wr,
     input  logic [W-1:0] wdata,
     output logic         full,
-    output logic         afull,   // fewer than 3 entries free
+    output logic         afull,   // fewer than 4 entries free (registered)
     input  logic         rclk,
     input  logic         rrst_n,
     input  logic         rd,
@@ -439,29 +439,35 @@ module ddr_async_fifo #(
   // Write side
   wire [LD:0] wbin_n = wbin + (LD + 1)'(wr && !full);
   always_ff @(posedge wclk) if (wr && !full) xmem[wbin[LD-1:0]] <= wdata;
-  always_ff @(posedge wclk or negedge wrst_n) begin
-    if (!wrst_n) begin
-      wbin    <= '0;
-      wgray   <= '0;
-      rq_meta <= '0;
-      rq_sync <= '0;
-    end else begin
-      wbin    <= wbin_n;
-      wgray   <= b2g(wbin_n);
-      rq_meta <= rgray;
-      rq_sync <= rq_meta;
-    end
-  end
-  // Full: write pointer one lap ahead of the synchronized read pointer
-  assign full = wgray == {~rq_sync[LD:LD-1], rq_sync[LD-2:0]};
   function automatic logic [LD:0] g2b(input logic [LD:0] g);
     logic [LD:0] b;
     b[LD] = g[LD];
     for (int i = LD - 1; i >= 0; i--) b[i] = b[i+1] ^ g[i];
     return b;
   endfunction
-  wire [LD:0] used = wbin - g2b(rq_sync);
-  assign afull = used >= (LD + 1)'(2 ** LD - 2);
+  // Almost full, registered (timing: synchronized pointer -> gray decode ->
+  // compare -> the writer's decision was one core cycle, build 0x3B -0.186
+  // ns). From the next write pointer; one cycle old when used, so it leaves
+  // one more entry than before: 3 for the write in the writer's register,
+  // the one it decides now and the one decided with the stale flag
+  wire [LD:0] used_n = wbin_n - g2b(rq_sync);
+  always_ff @(posedge wclk or negedge wrst_n) begin
+    if (!wrst_n) begin
+      wbin    <= '0;
+      wgray   <= '0;
+      rq_meta <= '0;
+      rq_sync <= '0;
+      afull   <= 1'b0;
+    end else begin
+      wbin    <= wbin_n;
+      wgray   <= b2g(wbin_n);
+      rq_meta <= rgray;
+      rq_sync <= rq_meta;
+      afull   <= used_n >= (LD + 1)'(2 ** LD - 3);
+    end
+  end
+  // Full: write pointer one lap ahead of the synchronized read pointer
+  assign full = wgray == {~rq_sync[LD:LD-1], rq_sync[LD-2:0]};
 
   // Read side
   wire [LD:0] rbin_n = rbin + (LD + 1)'(rd && !empty);

@@ -925,7 +925,11 @@ module top
       rs_data <= src_rdata;
       rs_last <= src_rlast;
       rs_resp <= src_rresp;
-    end else if (src_fire) begin
+    end
+    // Skid entry: loads while empty (only used once sk_v is set by a beat
+    // of that cycle), so its enable is the sk_v register, not the source
+    // valid (timing: ddr_axi rvalid -> sk_data enable, 0x3A -6 ps)
+    if (!sk_v) begin
       sk_data <= src_rdata;
       sk_last <= src_rlast;
       sk_resp <= src_rresp;

@@ -1,10 +1,12 @@
 //-----------------------------------------------------------------------------
 // ddr_test - DDR4 bring-up test on the EMIF hard PHY (PHY-only mode, AFI)
 //-----------------------------------------------------------------------------
-// BAR0 0x9000-0x9FFF. Not a memory controller: a fixed command sequence per
-// 64 B burst (ACT, RD or WR, PRE), one bank open at a time, refresh every
-// TREFI. Single-burst write / read from registers, and a pattern test that
-// writes `count` bursts, reads them back and compares (docs/ddr.md).
+// BAR0 0x9000-0x9FFF. BAR registers, a job engine and the DDR4 controller
+// (ddr4_ctrl: open rows, back-to-back columns, pipelined reads, refresh).
+// Single-burst write / read from registers, and a pattern test that
+// writes `count` bursts, reads them back and compares (docs/ddr.md). The
+// job engine requests one burst per afi cycle and checks read data as it
+// comes back (in order).
 //
 // Clock domains:
 //   clk      core clock (500 MHz): BAR registers
@@ -14,13 +16,10 @@
 //   q_*     results in the afi domain, stable while idle, read by the core
 //   *_meta  first stage of a 2-flop synchronizer
 //
-// AFI (UG-20218 4.2 / 4.3), quarter rate: every bus has 4 slots, slot 0
-// first; commands use slot 0 only. Write data goes afi_wlat cycles after
-// the WR command, afi_dqs_burst one memory clock earlier (slot 3 of the
-// cycle before); afi_rdata_en_full is asserted with the RD command, data
-// returns with afi_rdata_valid (afi_rlat is not used in PHY-only mode).
-// One BL8 burst = 8 beats x 72 bits = one afi_clk of data; QW b of the
-// 64 B goes in beat b, the 9th byte lane (ECC) is written as 0.
+// AFI timing (slot 0 commands, write data afi_wlat after WR, read data
+// with afi_rdata_valid): see ddr4_ctrl.sv. One BL8 burst = 8 beats x 72
+// bits = one afi_clk of data; QW b of the 64 B goes in beat b, the 9th
+// byte lane (ECC) is written as 0.
 //
 // Registers (offsets in the 4 KB page):
 //   0x000 STATUS  [0] pll_locked [1] local_reset_done [2] local_cal_success
@@ -53,24 +52,16 @@
 // DMA port: the DMA engine's local AXI port for addresses with bit 33 set
 // (8 GB at local 0x2_0000_0000) comes in through ddr_axi as 64 B line
 // requests with a byte mask (partial writes use the DDR4 data mask,
-// afi_dm_n). The sequencer serves them between BAR jobs, one at a time,
-// with the same address map as the pattern test (line = burst index).
+// afi_dm_n). The controller takes them between BAR jobs (a job has
+// priority and the port waits while it runs), with the same address map
+// as the pattern test (line = burst index).
 //-----------------------------------------------------------------------------
 
 
 module ddr_test #(
-    // Timing in afi_clk cycles (4 memory clocks of 0.75 ns), preset values
-    // rounded up with margin: tRCD / tRP 13.5 ns, tRAS 32 ns, write
-    // recovery after the data 15 ns, tRFC 350 ns, tREFI 7.8 us
-    parameter int TRCD       = 6,
-    parameter int TRP        = 6,
-    parameter int TRAS       = 12,
-    parameter int TWR        = 8,
-    parameter int TRFC       = 120,
-    parameter int TREFI      = 2500,
     parameter int RD_TIMEOUT = 255,
     parameter int WIN_LOG2   = 20,
-    parameter int DW         = 512    // DMA local port width
+    parameter int DW         = 512   // DMA local port width
 ) (
     input logic clk,
     input logic rst_n,
@@ -385,18 +376,6 @@ module ddr_test #(
     end
   end
 
-  // Current burst
-  logic [16:0] c_row;
-  logic [1:0] c_ba, c_bg;
-  logic [6:0] c_col;
-  logic c_write;
-  logic [511:0] c_wdata;
-  logic [511:0] c_rdata;
-  logic [511:0] c_exp;
-  logic [63:0] c_mask;  // byte mask of the 64 B (DMA port writes)
-  logic c_port;  // the burst is a DMA port request
-  logic c_got;
-
   //===========================================================================
   // DMA port (core clock AXI slave, line requests on afi_clk)
   //===========================================================================
@@ -404,6 +383,7 @@ module ddr_test #(
   logic [ 26:0] port_line;
   logic [511:0] port_data;
   logic [ 63:0] port_mask;
+  logic [511:0] rsp_data;
 
   ddr_axi #(
       .DW(DW)
@@ -440,171 +420,171 @@ module ddr_test #(
       .req_data     (port_data),
       .req_mask     (port_mask),
       .rsp_push     (port_push),
-      .rsp_data     (c_rdata),
+      .rsp_data     (rsp_data),
       .port_rst_n
   );
 
   //===========================================================================
-  // afi domain: sequencer
+  // afi domain: BAR job engine (requests) and the DDR4 controller
   //===========================================================================
   logic req_meta, req_sync, req_seen;
 
   // Job, copied from p_* on accept
-  logic [2:0] j_cmd;
-  logic [27:0] j_addr;
-  logic [31:0] j_count;
-  logic [31:0] j_start;
-  logic [63:0] j_seed;
+  logic [  2:0] j_cmd;
+  logic [ 27:0] j_addr;
+  logic [ 31:0] j_count;
+  logic [ 31:0] j_start;
+  logic [ 63:0] j_seed;
   logic [511:0] j_wbuf;
 
-  logic job;  // a job is running
+  typedef enum logic [1:0] {
+    JS_IDLE,
+    JS_START,
+    JS_RUN,
+    JS_DRAIN
+  } js_e;
+  js_e js;
+
+  logic job;  // a job is running (the DMA port waits)
   logic wr_phase;  // pattern: writing (else reading)
-  logic [31:0] idx;  // pattern: burst index
-  logic [31:0] left;  // pattern: bursts left in this phase
-
-  typedef enum logic [3:0] {
-    S_CAL,
-    S_IDLE,
-    S_PORT,
-    S_START,
-    S_NEXT,
-    S_ACT,
-    S_RCD,
-    S_CMD,
-    S_WDATA,
-    S_RWAIT,
-    S_CHECK,
-    S_PRE,
-    S_RP,
-    S_REF,
-    S_RFC
-  } st_e;
-  st_e st;
-
-  logic [7:0] cnt;  // wait counter
-  logic [7:0] ras;  // cycles since ACT (saturating)
-  logic [6:0] wk;  // cycles since WR
-  logic [15:0] ref_cnt;
-  logic ref_due;
+  logic [31:0] idx;  // next burst to request
+  logic [31:0] left;  // bursts left to request in this phase
+  logic [31:0] ridx;  // next burst to check
+  logic [31:0] rleft;  // read responses still due in this phase
   logic [23:0] q_bcnt;
 
-  // DDR4 command on slot 0: {ACT_n, A16 RAS_n, A15 CAS_n, A14 WE_n}
-  localparam logic [2:0] C_RD = 3'b101;
-  localparam logic [2:0] C_WR = 3'b100;
-  localparam logic [2:0] C_PRE = 3'b010;
-  localparam logic [2:0] C_REF = 3'b001;
+  // Job request register: one burst waiting for the controller
+  logic jr_valid, jr_write;
+  logic [  1:0] jr_bg;
+  logic [  1:0] jr_ba;
+  logic [ 16:0] jr_row;
+  logic [  6:0] jr_col;
+  logic [511:0] jr_data;
 
-  task automatic cmd_slot0(input logic act, input logic [16:0] a, input logic [1:0] ba,
-                           input logic [1:0] bg);
-    afi_cs_n  <= 4'b1110;
-    afi_act_n <= {3'b111, !act};
-    afi_addr  <= {51'b0, a};
-    afi_ba    <= {6'b0, ba};
-    afi_bg    <= {6'b0, bg};
-  endtask
+  // Controller
+  logic c_ready_o, c_idle, c_req_valid, c_req_ready, c_req_port, c_req_write;
+  logic [  1:0] c_req_bg;
+  logic [  1:0] c_req_ba;
+  logic [ 16:0] c_req_row;
+  logic [  6:0] c_req_col;
+  logic [511:0] c_req_data;
+  logic [ 63:0] c_req_mask;
+  logic c_rsp_valid, c_rsp_port, c_rsp_timeout;
 
-  // Column command address: A16-A14 command, A12 BC_n = 1 (BL8), A10 = 0
-  function automatic logic [16:0] col_addr(input logic [2:0] c, input logic [6:0] col);
-    return {c, 1'b0, 1'b1, 1'b0, 1'b0, col, 3'b000};
-  endfunction
+  // Request mux: the job first, the DMA port only while no job runs
+  wire port_ok = !job && port_valid && port_rst_n;
+  assign c_req_valid = jr_valid || port_ok;
+  assign c_req_port  = !jr_valid;
+  assign c_req_write = jr_valid ? jr_write : port_write;
+  assign c_req_bg    = jr_valid ? jr_bg : port_line[1:0];
+  assign c_req_ba    = jr_valid ? jr_ba : port_line[10:9];
+  assign c_req_row   = jr_valid ? jr_row : {1'b0, port_line[26:11]};
+  assign c_req_col   = jr_valid ? jr_col : port_line[8:2];
+  assign c_req_data  = jr_valid ? jr_data : port_data;
+  assign c_req_mask  = jr_valid ? '1 : port_mask;
+  assign port_pop    = !jr_valid && port_ok && c_req_ready;
+  // A line read while the port was reset is dropped (no stale response)
+  assign port_push   = c_rsp_valid && c_rsp_port && port_rst_n;
 
-  wire [5:0] wlat = q_wlat;
+  ddr4_ctrl #(
+      .RD_TIMEOUT(RD_TIMEOUT)
+  ) u_ctrl (
+      .afi_clk,
+      .afi_reset_n,
+      .req_valid  (c_req_valid),
+      .req_ready  (c_req_ready),
+      .req_port   (c_req_port),
+      .req_write  (c_req_write),
+      .req_bg     (c_req_bg),
+      .req_ba     (c_req_ba),
+      .req_row    (c_req_row),
+      .req_col    (c_req_col),
+      .req_data   (c_req_data),
+      .req_mask   (c_req_mask),
+      .rsp_valid  (c_rsp_valid),
+      .rsp_port   (c_rsp_port),
+      .rsp_timeout(c_rsp_timeout),
+      .rsp_data,
+      .ready      (c_ready_o),
+      .idle       (c_idle),
+      .wlat_o     (q_wlat),
+      .refcnt     (q_refcnt),
+      .afi_cal_success,
+      .afi_wlat,
+      .afi_addr,
+      .afi_ba,
+      .afi_bg,
+      .afi_cs_n,
+      .afi_act_n,
+      .afi_odt,
+      .afi_dm_n,
+      .afi_dqs_burst,
+      .afi_wdata_valid,
+      .afi_wdata,
+      .afi_rdata_en_full,
+      .afi_rdata,
+      .afi_rdata_valid
+  );
+  assign q_ready = c_ready_o;
+
+  wire job_rsp = c_rsp_valid && !c_rsp_port;
+  wire [511:0] chk_exp = pat_burst(ridx, j_seed);
 
   always_ff @(posedge afi_clk or negedge afi_reset_n) begin
     if (!afi_reset_n) begin
-      req_meta          <= 1'b0;
-      req_sync          <= 1'b0;
-      req_seen          <= 1'b0;
-      q_done_t          <= 1'b0;
-      q_ready           <= 1'b0;
-      q_wlat            <= '0;
-      q_errcnt          <= '0;
-      q_erridx          <= '0;
-      q_wrcyc           <= '0;
-      q_rdcyc           <= '0;
-      q_refcnt          <= '0;
-      q_rd_timeout      <= 1'b0;
-      q_bcnt            <= '0;
-      q_gray            <= '0;
-      st                <= S_CAL;
-      job               <= 1'b0;
-      wr_phase          <= 1'b0;
-      cnt               <= '0;
-      ras               <= '0;
-      wk                <= '0;
-      ref_cnt           <= 16'(TREFI);
-      ref_due           <= 1'b0;
-      c_got             <= 1'b0;
-      j_cmd             <= '0;
-      j_addr            <= '0;
-      j_count           <= '0;
-      j_start           <= '0;
-      j_seed            <= '0;
-      j_wbuf            <= '0;
-      idx               <= '0;
-      left              <= '0;
-      c_row             <= '0;
-      c_ba              <= '0;
-      c_bg              <= '0;
-      c_col             <= '0;
-      c_write           <= 1'b0;
-      c_wdata           <= '0;
-      c_rdata           <= '0;
-      c_exp             <= '0;
-      c_mask            <= '1;
-      c_port            <= 1'b0;
-      q_portwr          <= '0;
-      q_portrd          <= '0;
-      q_rbuf            <= '0;
-      q_ebuf            <= '0;
-      afi_cs_n          <= 4'hF;
-      afi_act_n         <= 4'hF;
-      afi_addr          <= '0;
-      afi_ba            <= '0;
-      afi_bg            <= '0;
-      afi_odt           <= 4'h0;
-      afi_dqs_burst     <= 4'h0;
-      afi_wdata_valid   <= 4'h0;
-      afi_rdata_en_full <= 4'h0;
+      req_meta     <= 1'b0;
+      req_sync     <= 1'b0;
+      req_seen     <= 1'b0;
+      q_done_t     <= 1'b0;
+      q_errcnt     <= '0;
+      q_erridx     <= '0;
+      q_wrcyc      <= '0;
+      q_rdcyc      <= '0;
+      q_rd_timeout <= 1'b0;
+      q_bcnt       <= '0;
+      q_gray       <= '0;
+      q_portwr     <= '0;
+      q_portrd     <= '0;
+      q_rbuf       <= '0;
+      q_ebuf       <= '0;
+      js           <= JS_IDLE;
+      job          <= 1'b0;
+      wr_phase     <= 1'b0;
+      idx          <= '0;
+      left         <= '0;
+      ridx         <= '0;
+      rleft        <= '0;
+      j_cmd        <= '0;
+      j_addr       <= '0;
+      j_count      <= '0;
+      j_start      <= '0;
+      j_seed       <= '0;
+      j_wbuf       <= '0;
+      jr_valid     <= 1'b0;
+      jr_write     <= 1'b0;
+      jr_bg        <= '0;
+      jr_ba        <= '0;
+      jr_row       <= '0;
+      jr_col       <= '0;
+      jr_data      <= '0;
     end else begin
       req_meta <= req_t;
       req_sync <= req_meta;
       q_bcnt   <= q_bcnt + 1'b1;
       q_gray   <= q_bcnt ^ (q_bcnt >> 1);
-      if (ras != 8'hFF) ras <= ras + 1'b1;
-      // Default: deselect, no data
-      afi_cs_n          <= 4'hF;
-      afi_act_n         <= 4'hF;
-      afi_odt           <= 4'h0;
-      afi_dqs_burst     <= 4'h0;
-      afi_wdata_valid   <= 4'h0;
-      afi_rdata_en_full <= 4'h0;
-      // Refresh timer (runs once calibrated)
-      if (q_ready) begin
-        if (ref_cnt == 0) begin
-          ref_cnt <= 16'(TREFI);
-          ref_due <= 1'b1;
-        end else ref_cnt <= ref_cnt - 1'b1;
-      end
       if (job) begin
         if (wr_phase) q_wrcyc <= q_wrcyc + 1'b1;
         else q_rdcyc <= q_rdcyc + 1'b1;
       end
+      if (port_pop) begin
+        if (port_write) q_portwr <= q_portwr + 1'b1;
+        else q_portrd <= q_portrd + 1'b1;
+      end
+      if (jr_valid && c_req_ready) jr_valid <= 1'b0;  // taken
 
-      case (st)
-        S_CAL: begin
-          if (afi_cal_success) begin
-            q_wlat <= afi_wlat;
-            // Precharge all banks (A10 = 1)
-            cmd_slot0(1'b0, {C_PRE, 3'b000, 1'b1, 10'b0}, 2'b0, 2'b0);
-            cnt <= 8'(TRP);
-            st  <= S_RP;
-          end
-        end
-
-        S_IDLE: begin
-          if (ref_due) st <= S_REF;
-          else if (req_sync != req_seen) begin
+      case (js)
+        JS_IDLE: begin
+          if (req_sync != req_seen && q_ready) begin
             req_seen <= req_sync;
             j_cmd    <= p_cmd;
             j_addr   <= p_addr;
@@ -617,193 +597,86 @@ module ddr_test #(
             q_wrcyc      <= '0;
             q_rdcyc      <= '0;
             q_rd_timeout <= 1'b0;
-            st           <= S_START;
-          end else if (port_valid && port_rst_n) st <= S_PORT;
+            js           <= JS_START;
+          end
         end
 
-        S_PORT: begin
-          // One DMA line request (popped this cycle), linear map as pattern
-          c_port  <= 1'b1;
-          c_write <= port_write;
-          c_bg    <= port_line[1:0];
-          c_col   <= port_line[8:2];
-          c_ba    <= port_line[10:9];
-          c_row   <= {1'b0, port_line[26:11]};
-          c_wdata <= port_data;
-          c_mask  <= port_mask;
-          if (port_write) q_portwr <= q_portwr + 1'b1;
-          else q_portrd <= q_portrd + 1'b1;
-          st <= S_ACT;
-        end
-
-        S_START: begin
+        JS_START: begin
           // From the j_* copies only (p_* cross from the core clock)
-          job      <= 1'b1;
+          job <= 1'b1;
           wr_phase <= (j_cmd != CMD_RD) && (j_cmd != CMD_TEST_RD);
-          idx      <= j_start;
-          left     <= (j_cmd == CMD_WR || j_cmd == CMD_RD) ? 32'd1 : j_count;
-          st       <= S_NEXT;
+          idx <= j_start;
+          ridx <= j_start;
+          left <= (j_cmd == CMD_WR || j_cmd == CMD_RD) ? 32'd1 : j_count;
+          rleft    <= ((j_cmd != CMD_RD) && (j_cmd != CMD_TEST_RD)) ? 32'd0
+                    : (j_cmd == CMD_RD) ? 32'd1 : j_count;
+          js <= JS_RUN;
         end
 
-        S_NEXT: begin
-          if (ref_due) st <= S_REF;
-          else if (!job) st <= S_IDLE;
-          else if (left == 0) begin
+        JS_RUN: begin
+          if (left != 0) begin
+            if (!jr_valid || c_req_ready) begin
+              jr_valid <= 1'b1;
+              jr_write <= wr_phase;
+              if (j_cmd == CMD_WR || j_cmd == CMD_RD) begin
+                jr_col  <= j_addr[6:0];
+                jr_bg   <= j_addr[8:7];
+                jr_ba   <= j_addr[10:9];
+                jr_row  <= j_addr[27:11];
+                jr_data <= j_wbuf;
+              end else begin
+                jr_bg   <= idx[1:0];
+                jr_col  <= idx[8:2];
+                jr_ba   <= idx[10:9];
+                jr_row  <= {1'b0, idx[26:11]};
+                jr_data <= pat_burst(idx, j_seed);
+              end
+              idx  <= idx + 1'b1;
+              left <= left - 1'b1;
+            end
+          end else if (!jr_valid) js <= JS_DRAIN;
+        end
+
+        JS_DRAIN: begin
+          // Everything requested; wait for the data out / back
+          if (!jr_valid && c_idle && rleft == 0 && !c_rsp_valid) begin
             if (wr_phase && j_cmd == CMD_TEST) begin
               wr_phase <= 1'b0;
               idx      <= j_start;
+              ridx     <= j_start;
               left     <= j_count;
+              rleft    <= j_count;
+              js       <= JS_RUN;
             end else begin
               job      <= 1'b0;
               q_done_t <= req_seen;
-              st       <= S_IDLE;
-            end
-          end else begin
-            c_port  <= 1'b0;
-            c_mask  <= '1;
-            c_write <= wr_phase;
-            if (j_cmd == CMD_WR || j_cmd == CMD_RD) begin
-              c_col   <= j_addr[6:0];
-              c_bg    <= j_addr[8:7];
-              c_ba    <= j_addr[10:9];
-              c_row   <= j_addr[27:11];
-              c_wdata <= j_wbuf;
-            end else begin
-              c_bg    <= idx[1:0];
-              c_col   <= idx[8:2];
-              c_ba    <= idx[10:9];
-              c_row   <= {1'b0, idx[26:11]};
-              c_wdata <= pat_burst(idx, j_seed);
-              c_exp   <= pat_burst(idx, j_seed);
-            end
-            st <= S_ACT;
-          end
-        end
-
-        S_ACT: begin
-          cmd_slot0(1'b1, c_row, c_ba, c_bg);
-          ras <= '0;
-          cnt <= 8'(TRCD - 1);
-          st  <= S_RCD;
-        end
-
-        S_RCD: begin
-          if (cnt == 0) begin
-            // wlat 0: the DQS preamble goes one cycle before the command
-            if (c_write && wlat == 0) afi_dqs_burst <= 4'b1000;
-            st <= S_CMD;
-          end else cnt <= cnt - 1'b1;
-        end
-
-        S_CMD: begin
-          if (c_write) begin
-            cmd_slot0(1'b0, col_addr(C_WR, c_col), c_ba, c_bg);
-            afi_odt <= 4'hF;
-            if (wlat == 0) begin
-              afi_dqs_burst   <= 4'hF;
-              afi_wdata_valid <= 4'hF;
-            end else if (wlat == 1) afi_dqs_burst <= 4'b1000;
-            wk <= 7'd1;
-            st <= S_WDATA;
-          end else begin
-            cmd_slot0(1'b0, col_addr(C_RD, c_col), c_ba, c_bg);
-            afi_rdata_en_full <= 4'hF;
-            c_got <= 1'b0;
-            cnt <= 8'(RD_TIMEOUT);
-            st <= S_RWAIT;
-          end
-        end
-
-        S_WDATA: begin
-          // Outputs set here appear wk cycles after the WR command
-          wk <= wk + 1'b1;
-          if (wk == 7'd1) afi_odt <= 4'hF;
-          if (7'(wlat) == wk + 7'd1) afi_dqs_burst <= 4'b1000;
-          if (7'(wlat) == wk) begin
-            afi_dqs_burst   <= 4'hF;
-            afi_wdata_valid <= 4'hF;
-          end
-          if (wk > 7'(wlat) + 7'(TWR) && ras >= 8'(TRAS)) st <= S_PRE;
-        end
-
-        S_RWAIT: begin
-          if (!c_got) begin
-            if (afi_rdata_valid != 4'h0) begin
-              for (int b = 0; b < 8; b++) c_rdata[b*64+:64] <= afi_rdata[b*72+:64];
-              c_got <= 1'b1;
-            end else if (cnt == 0) begin
-              q_rd_timeout <= 1'b1;
-              c_rdata      <= '1;
-              c_got        <= 1'b1;
-            end else cnt <= cnt - 1'b1;
-          end else if (ras >= 8'(TRAS)) st <= S_CHECK;
-        end
-
-        S_CHECK: begin
-          // DMA port read: data goes back through the response FIFO
-          // (port_push below); else BAR read / pattern check
-          if (!c_port) begin
-            if (j_cmd == CMD_RD) q_rbuf <= c_rdata;
-            else if (c_rdata != c_exp) begin
-              if (q_errcnt == 0) begin
-                q_erridx <= idx;
-                q_rbuf   <= c_rdata;
-                q_ebuf   <= c_exp;
-              end
-              if (q_errcnt != 32'hFFFF_FFFF) q_errcnt <= q_errcnt + 1'b1;
+              js       <= JS_IDLE;
             end
           end
-          st <= S_PRE;
         end
 
-        S_PRE: begin
-          cmd_slot0(1'b0, {C_PRE, 14'b0}, c_ba, c_bg);
-          cnt <= 8'(TRP - 1);
-          if (!c_port) begin
-            idx  <= idx + 1'b1;
-            left <= left - 1'b1;
-          end
-          st <= S_RP;
-        end
-
-        S_RP: begin
-          if (cnt == 0) begin
-            q_ready <= 1'b1;
-            st      <= S_NEXT;
-          end else cnt <= cnt - 1'b1;
-        end
-
-        S_REF: begin
-          cmd_slot0(1'b0, {C_REF, 14'b0}, 2'b0, 2'b0);
-          ref_due <= 1'b0;
-          cnt     <= 8'(TRFC - 1);
-          st      <= S_RFC;
-        end
-
-        S_RFC: begin
-          if (cnt == 0) begin
-            q_refcnt <= q_refcnt + 1'b1;
-            st       <= S_NEXT;
-          end else cnt <= cnt - 1'b1;
-        end
-
-        default: st <= S_IDLE;
+        default: js <= JS_IDLE;
       endcase
+
+      // Read data of the job: BAR read buffer or pattern check
+      if (job_rsp) begin
+        rleft <= rleft - 1'b1;
+        if (c_rsp_timeout) q_rd_timeout <= 1'b1;
+        if (j_cmd == CMD_RD) q_rbuf <= rsp_data;
+        else begin
+          ridx <= ridx + 1'b1;
+          if (rsp_data != chk_exp) begin
+            if (q_errcnt == 0) begin
+              q_erridx <= ridx;
+              q_rbuf   <= rsp_data;
+              q_ebuf   <= chk_exp;
+            end
+            if (q_errcnt != 32'hFFFF_FFFF) q_errcnt <= q_errcnt + 1'b1;
+          end
+        end
+      end
     end
   end
-
-  // Write data and data mask (no reset): valid only with afi_wdata_valid.
-  // afi_dm_n bit b*9+k is byte k of beat b (1 = written, DDR4 DM_n)
-  always_ff @(posedge afi_clk) begin
-    for (int b = 0; b < 8; b++) begin
-      afi_wdata[b*72+:72] <= {8'h00, c_wdata[b*64+:64]};
-      afi_dm_n[b*9+:9]    <= {1'b1, c_mask[b*8+:8]};
-    end
-  end
-
-  assign port_pop    = st == S_PORT;
-  // A line read while the port was reset is dropped (no stale response)
-  assign port_push   = st == S_CHECK && c_port && port_rst_n;
 
   assign afi_cal_req = 1'b0;
   assign afi_cke     = 4'hF;

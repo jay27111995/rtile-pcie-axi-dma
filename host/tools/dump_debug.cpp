@@ -1014,7 +1014,7 @@ static void ddr_test_run(pcie::Bar &bar, uint32_t start, uint32_t count,
   printf("pattern test: %u bursts (%.1f MB) from burst %u, seed 0x%016lx\n",
          count, mb, start, seed);
   if (mhz > 0)
-    printf("  write %.0f MB/s, read+check %.0f MB/s (one burst at a time, afi "
+    printf("  write %.0f MB/s, read+check %.0f MB/s (afi "
            "%.1f MHz)\n",
            mb / (wc / (mhz * 1e6)), mb / (rc / (mhz * 1e6)), mhz);
   printf("  failing bursts: %lu, refreshes so far: %lu\n", err,
