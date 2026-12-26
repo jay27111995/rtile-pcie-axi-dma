@@ -4,7 +4,7 @@
 // BAR0 0x9000-0x9FFF. BAR registers, a job engine and the DDR4 controller
 // (ddr4_ctrl: open rows, back-to-back columns, pipelined reads, refresh).
 // Single-burst write / read from registers, and a pattern test that
-// writes `count` bursts, reads them back and compares (docs/ddr.md). The
+// writes `count` bursts, reads them back and compares (docs/4-ddr4). The
 // job engine requests one burst per afi cycle and checks read data as it
 // comes back (in order).
 //

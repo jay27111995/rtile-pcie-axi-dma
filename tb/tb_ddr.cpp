@@ -1,7 +1,7 @@
 // ddr_test Unit Test
 //
 // AFI-level model of the EMIF hard PHY (PHY-only mode, quarter rate) and a
-// DDR4 device behind it (docs/ddr.md):
+// DDR4 device behind it (docs/4-ddr4/spec.md):
 //   * calibration: afi_cal_success after CAL_CYCLES, afi_wlat = WLAT; no
 //     command allowed before
 //   * every command is decoded per slot at memory-clock time and checked:

@@ -22,16 +22,16 @@ Intel Agilex 7 R-Tile (PCIe Gen5 x16).
 ### Simulation
 
 ```bash
-cd tb && ./run.sh           # Run all 31 integration tests (DMA_W=64..1024, default 512)
+cd tb && ./run.sh           # Run all 32 integration tests (DMA_W=64..1024, default 512)
 cd tb && ./run_tests.sh     # Run regression + benchmarks
 ```
 
 ### Hardware
 
 Build the bitstream with `./build_fpga.sh <revid>` and program it with the
-step-by-step procedure in [FPGA Build](docs/fpga-build.md#programming)
-(remove device, disable link, JTAG program, re-enable link, rescan, bind
-vfio-pci, verify).
+step-by-step procedure in [8.4](docs/8-build-and-bringup.md#84-loading-a-sof)
+(book, remove device, disable link, JTAG program, re-enable link, rescan,
+bind vfio-pci, verify).
 
 ```bash
 # Build host tools
@@ -46,20 +46,23 @@ sudo ./dma_test 0000:b1:00.0 h2c 64
 
 ## Documentation
 
-| Document | Description |
-|----------|-------------|
-| [Architecture](docs/architecture.md) | System overview, data flow, memory map |
-| [RTL Modules](docs/rtl-modules.md) | Detailed RTL module descriptions |
-| [Host Tools](docs/host-tools.md) | Host tool usage and commands |
-| [Simulation](docs/simulation.md) | Verilator testbench and co-simulation |
-| [FPGA Build](docs/fpga-build.md) | Building and programming the FPGA |
-| [Performance](docs/performance.md) | Measurements, analysis, optimization roadmap |
-| [DMA Engine Spec](docs/dma-engine-spec.md) | DMA engine as seen from outside: interfaces, registers, operation, completion |
-| [DMA Engine Micro-architecture](docs/dma-engine-mas.md) | How the DMA engine is built (in progress) |
-| [DMA Datapath Width](docs/axi-width.md) | Configurable AXI width of the DMA datapath (64-1024 bits) |
-| [Variable-Length TLPs](docs/variable-tlp.md) | TLP sizing rules (PCIe 6.0, R-Tile), design notes and status |
-| [DDR4](docs/ddr.md) | On-board DDR4: own controller on the EMIF hard PHY (19.1 GB/s pattern test, DMA to / from DDR) |
-| [Dev Guide](docs/dev-guide.md) | Development workflow and known issues |
+Start at [docs/README.md](docs/README.md): numbered chapters with a
+specification and a micro-architecture per block.
+
+| Chapter | Content |
+|---------|---------|
+| [1. Overview](docs/1-overview.md) | system, hierarchy, memory map, clocks and resets |
+| [2. PCIe Bridge](docs/2-pcie-bridge/spec.md) | BAR access, host memory access, MSI-X, TX credits, TLP rules |
+| [3. DMA Engine](docs/3-dma-engine/spec.md) | registers, chunking, completion, datapath width |
+| [4. DDR4](docs/4-ddr4/spec.md) | own controller on the EMIF hard PHY, DMA port, pattern test |
+| [5. Debug](docs/5-debug/spec.md) | sniffers and trace formats |
+| [6. Verification](docs/6-verification.md) | tests, models, co-simulation, verification plan |
+| [7. Host Tools](docs/7-host-tools.md) | `dump_debug`, `dma_test`, host library |
+| [8. Build and Bring-up](docs/8-build-and-bringup.md) | Quartus build, loading a SOF, hardware checks, known issues |
+| [9. Performance](docs/9-performance.md) | measurements and roadmap |
+| [Appendix](docs/README.md) | build history, design history |
+
+AI agents: see [AGENTS.md](AGENTS.md).
 
 ## Project Structure
 
@@ -81,7 +84,7 @@ sudo ./dma_test 0000:b1:00.0 h2c 64
 | 0x4000-0x5FFF | AXI Slave Sniffer | 128-entry BAR access trace       |
 | 0x6000-0x7FFF | AXI Master Sniffer| 256-entry DMA trace              |
 | 0x8000-0x8FFF | MSI-X             | Table (0x8000) + PBA (0x8800)    |
-| 0x9000-0x9FFF | DDR4 test         | DDR4 controller status and pattern test ([DDR4](docs/ddr.md)) |
+| 0x9000-0x9FFF | DDR4 test         | DDR4 controller status and pattern test ([4.1](docs/4-ddr4/spec.md)) |
 
 ## Test Status
 
@@ -94,25 +97,24 @@ sudo ./dma_test 0000:b1:00.0 h2c 64
 | Regression tests | 7/7 PASS |
 | MSI-X table unit tests | 9/9 PASS |
 
-See [Performance](docs/performance.md) for detailed measurements and benchmarks.
+See [9. Performance](docs/9-performance.md) for detailed measurements and benchmarks.
 
 ## TODO: documentation cleanup
 
 To bring the docs closer to common industry practice (design work goes
-on in [Dev Guide](docs/dev-guide.md#known-issues--todo)):
+on in [8.6](docs/8-build-and-bringup.md#86-known-issues)):
 
 - [ ] **Register map as a single source** (SystemRDL or IP-XACT): generate the
       RTL register blocks, the C header for the host tools and the docs table
       from one description. Today the map is written by hand in the RTL
       headers, `host/tools/*.cpp` and the docs.
-- [ ] **Micro-architecture doc per module**: state machines, buffers, clock
-      domains and reset, starting with `dma_engine` (H2C / C2H states,
-      chunking, banked buffers).
+- [x] **Specification and micro-architecture per block** (chapters 2-5):
+      state machines, buffers, clock domains and reset.
 - [ ] **Interface waveforms** (e.g. WaveDrom) for the non-obvious handshakes:
       CplD to R beats in the bridge, the DMA chunk sequence, the DDR4 AFI
       write / read timing.
-- [ ] **Verification plan**: features to test, mapped to the existing tests
-      (`tb_rtile`, `tb_ddr`, unit tests, co-sim, hardware checks).
+- [x] **Verification plan**: features mapped to the tests
+      ([6.6](docs/6-verification.md#66-verification-plan)).
 
 ## License
 

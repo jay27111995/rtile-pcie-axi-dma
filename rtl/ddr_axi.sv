@@ -1,7 +1,7 @@
 //-----------------------------------------------------------------------------
 // ddr_axi - AXI slave for the DMA local port into the DDR4 sequencer
 //-----------------------------------------------------------------------------
-// Core clock side of DMA to DDR4 (docs/ddr.md). Converts AXI bursts of DW
+// Core clock side of DMA to DDR4 (docs/4-ddr4). Converts AXI bursts of DW
 // bits (64..1024) into 64 B line requests for the sequencer in ddr_test
 // (afi_clk), through two asynchronous FIFOs:
 //   request  core -> afi: {write, line, data 512, byte mask 64}

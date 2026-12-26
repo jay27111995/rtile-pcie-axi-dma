@@ -70,7 +70,7 @@ if [ ! -d "ip/pcie_bridge" ]; then
   exit 1
 fi
 
-# DDR4 channel 0: EMIF hard PHY (PHY-only) and calibration IP (docs/ddr.md)
+# DDR4 channel 0: EMIF hard PHY (PHY-only) and calibration IP (docs/4-ddr4/spec.md)
 mkdir -p ip/ddr
 cp "${SCRIPT_DIR}"/fpga/ip/ddr/*.ip ip/ddr/
 for ip in emif_phy emif_cal; do

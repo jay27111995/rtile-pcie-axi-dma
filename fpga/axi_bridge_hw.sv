@@ -140,7 +140,7 @@ module axi_bridge_hw (
     input  wire  [11:0]  tx_st_dcrdt_update_cnt_i,
     output logic [2:0]   tx_st_dcrdt_init_ack_o,
 
-    // DDR4 on-board channel 0 (comp0), EMIF in PHY-only mode (docs/ddr.md)
+    // DDR4 on-board channel 0 (comp0), EMIF in PHY-only mode (docs/4-ddr4/spec.md)
     input  wire          ddr4_pll_ref_clk,
     input  wire          ddr4_oct_rzqin,
     output wire  [0:0]   ddr4_mem_ck,

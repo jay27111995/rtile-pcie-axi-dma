@@ -1,12 +1,12 @@
-# Host Tools
+# 7. Host Tools
 
-## Overview
+## 7.1 Overview
 
 All tools support both hardware and simulation modes:
 - **Hardware**: `sudo ./tool <pcie_device>` (e.g., `0000:b1:00.0`)
 - **Simulation**: `./tool sim` (connects to sim_server)
 
-## Building
+## 7.2 Building
 
 ```bash
 cd host
@@ -15,11 +15,11 @@ cd host
 
 Produces: `dump_debug`, `dma_test`, `bw_test`, `test_bridge`
 
-## dump_debug - Debug and Trace Tool
+## 7.3 dump_debug - Debug and Trace Tool
 
 The primary debugging tool with sniffer control and trace display.
 
-### Commands
+### 7.3.1 Commands
 
 | Command   | Description                              |
 |-----------|------------------------------------------|
@@ -34,12 +34,12 @@ The primary debugging tool with sniffer control and trace display.
 | `test`    | Self-test with trace capture             |
 | `latency` | Measure read/write latencies             |
 | `msix`    | Show MSI-X table and PBA (read-only)     |
-| `ddr status` | DDR4: PLL, calibration, afi_clk frequency ([DDR4](ddr.md)) |
+| `ddr status` | DDR4: PLL, calibration, afi_clk frequency ([4.1](4-ddr4/spec.md)) |
 | `ddr rw A [v]` / `ddr read A` | DDR4: one 64 B burst at register address A |
 | `ddr sweep` | DDR4: unique data per bank group / bank / row (aliasing) |
 | `ddr test [start] [count] [seed]` | DDR4: pattern write + read-back, up to 8 GB |
 
-### Examples
+### 7.3.2 Examples
 
 ```bash
 # Self-test
@@ -54,7 +54,7 @@ sudo ./dump_debug 0000:b1:00.0 dma 10
 ./dump_debug sim test
 ```
 
-### Trace Output
+### 7.3.3 Trace Output
 
 **PCIe Trace:**
 ```
@@ -76,11 +76,11 @@ sudo ./dump_debug 0000:b1:00.0 dma 10
    4 | AW/W |  W   |       376 |     +8 | 0x00000018 |   4 |    3 | 0xddccbbaa00000018 | Y
 ```
 
-## dma_test - DMA Validation
+## 7.4 dma_test - DMA Validation
 
 Tests DMA transfers between host memory and FPGA.
 
-### Usage
+### 7.4.1 Usage
 
 ```bash
 sudo ./dma_test <device> <command> [size] [iterations]
@@ -97,6 +97,7 @@ sudo ./dma_test <device> <command> [size] [iterations]
 | `compare`             | Same transfer with poll done bit / MSI-X / write-back, both directions, min/avg/max |
 | `latency`             | Host memory read latency from the PCIe sniffer    |
 | `regs`                | DMA register access only                          |
+| `ddr [size] [iters]` | Round trip host A -> DDR4 -> host B through the DMA engine (local `0x2_0000_0000 + DMA_TEST_DDR`), byte-exact with sentinels, MB/s per direction |
 
 The `*_irq` commands time from the start write to the MSI-X arriving at the
 tool (busy-polled eventfd), report min/avg/max over the iterations, and check
@@ -104,7 +105,7 @@ that C2H data is already in host memory when the interrupt arrives, that the
 done bit is set, and that no extra message is sent. On hardware vfio-pci
 programs the MSI-X table; this needs a v3 bitstream (MSI-X capability).
 
-### Examples
+### 7.4.2 Examples
 
 ```bash
 sudo ./dma_test 0000:b1:00.0 h2c 64    # Host to FPGA
@@ -114,7 +115,7 @@ sudo ./dma_test 0000:b1:00.0 irq 4096 100  # MSI-X completion, 100 runs
 ./dma_test sim irq 256 5                # Simulation, MSI-X
 ```
 
-## bw_test - Bandwidth Measurement
+## 7.5 bw_test - Bandwidth Measurement
 
 Measures sustained read/write bandwidth.
 
@@ -122,9 +123,9 @@ Measures sustained read/write bandwidth.
 sudo ./bw_test 0000:b1:00.0 all
 ```
 
-**Note:** Currently has issues with rapid BAR accesses causing hangs (see dev-guide).
+**Note:** Currently has issues with rapid BAR accesses causing hangs ([8.6](8-build-and-bringup.md#86-known-issues)).
 
-## VFIO Setup (Hardware)
+## 7.6 VFIO Setup (Hardware)
 
 Before running hardware tests:
 
@@ -143,6 +144,7 @@ echo 0000:b1:00.0 | sudo tee /sys/bus/pci/drivers/vfio-pci/bind
 | Variable | Effect |
 |----------|--------|
 | `PCIE_IOMMU=auto\|iommufd\|container` | IOMMU backend (hardware) |
+| `DMA_TEST_DDR=N` | `dma_test ddr`: byte offset in the 8 GB DDR4 (default 0) |
 | `DMA_TEST_OFFSET=N` | `dma_test h2c/c2h`: start N bytes into the buffer and the RAM (same offset on both sides, as the engine requires) |
 | `DMA_TEST_BURST_LEN=N` | `dma_test`: DMA `burst_len` (max 8 B beats per TLP, 1-64, default 64 = 512 B). `4` gives the 32 B TLPs of v3 (up to 0x1C), `16` the 128 B TLPs of v4 (0x1D) |
 | `DMA_TEST_ALIGN64=1` | `dma_test`: set `ctrl.align64` (first TLP ends on a 64 B boundary) |
@@ -153,9 +155,9 @@ echo 0000:b1:00.0 | sudo tee /sys/bus/pci/drivers/vfio-pci/bind
 On a multi-socket host pin the tool and its memory to the FPGA's node:
 `numactl --physcpubind=<cpu> --membind=<node> sudo ./dma_test ...` (node:
 `cat /sys/bus/pci/devices/<bdf>/numa_node`). See
-[Performance](performance.md#numa-placement-study-build-0x1c).
+[9.4.5](9-performance.md#945-numa-placement-study-build-0x1c).
 
-## Host Library (`host/lib`)
+## 7.7 Host Library (`host/lib`)
 
 All tools use one interface, `pcie::Device` (`pcie_device.h`), so the same
 code runs on hardware and against the co-simulation.
@@ -195,9 +197,9 @@ kernel headers with the iommufd UAPI at build time (Linux 6.6+) and
 `CONFIG_IOMMUFD` + `CONFIG_VFIO_DEVICE_CDEV` at run time; otherwise only the
 container backend is built or used. With `sudo`, pass the variable through:
 `PCIE_IOMMU=container sudo -E ./dma_test ...`. Both backends give the same
-DMA and MSI-X results (see [Performance](performance.md)).
+DMA and MSI-X results (see [9. Performance](9-performance.md)).
 
-## Directory Structure
+## 7.8 Directory Structure
 
 ```
 host/

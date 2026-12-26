@@ -1,20 +1,20 @@
-# Performance Analysis
+# 9. Performance
 
 Performance measurements, analysis, and optimization roadmap for the PCIe-AXI bridge.
 
-## Current Configuration
+## 9.1 Current Configuration
 
 | Parameter | Value |
 |-----------|-------|
 | PCIe Generation | Gen5 x16 endpoint (R-Tile); the link trains at Gen4 x16 (host Ice Lake root port, max 16 GT/s) |
 | Link Speed | 16 GT/s per lane x16 (Gen4): ~31.5 GB/s per direction after 128b/130b encoding, before TLP overhead (Gen5 would be 32 GT/s, ~63 GB/s) |
 | Clock Frequency | 500 MHz (2 ns/cycle) |
-| AXI Data Width | DMA datapath `DMA_DATA_W`, default 512-bit (64 / 256 / 512 hardware-verified, [DMA Datapath Width](axi-width.md)); BAR access 64-bit |
+| AXI Data Width | DMA datapath `DMA_DATA_W`, default 512-bit (64 / 256 / 512 hardware-verified, [3.3](3-dma-engine/datapath-width.md)); BAR access 64-bit |
 | Max Payload Size | 512 bytes (128 DW), DMA `burst_len` 64 (v5; 128 B in v4, 32 B up to v3) |
 | Max Read Request Size | 512 bytes (128 DW) (v5; 128 B in v4, 32 B up to v3) |
 | Outstanding Transactions | 1 |
 
-## Test Platform
+## 9.2 Test Platform
 
 All hardware measurements below use the same setup unless a version says
 otherwise.
@@ -27,13 +27,13 @@ otherwise.
 | OS / access | Linux, vfio-pci (IOMMU enabled) |
 | Link | `LnkCap 32GT/s x16`, `LnkSta 16GT/s (downgraded) x16`: trains at Gen4, not Gen5 |
 | Root complex limits | MaxPayload 512 B, MaxReadReq 512 B, RCB 64 B (the design uses up to 32 B TLPs to v3, 128 B from v4) |
-| NUMA | 2 sockets, 96 threads, FPGA on node 1 (CPUs 24-47, 72-95). Build 0x1C measurements are pinned to CPU 24; see [NUMA placement study](#numa-placement-study-build-0x1c) |
+| NUMA | 2 sockets, 96 threads, FPGA on node 1 (CPUs 24-47, 72-95). Build 0x1C measurements are pinned to CPU 24; see [NUMA placement study](#945-numa-placement-study-build-0x1c) |
 
 **Reference:** Intel R-Tile Performance Design Example achieves ~59 GB/s read/write on Gen5 x16.
 
-## Measurement Methodology
+## 9.3 Measurement Methodology
 
-### Throughput (GB/s)
+### 9.3.1 Throughput (GB/s)
 Standard PCIe throughput measurement:
 1. Configure transfer size and outstanding transaction count
 2. Start timer, initiate N transfers
@@ -45,11 +45,11 @@ Measure separately for:
 - **Read throughput**: MRd + CplD round-trip
 - **Bidirectional**: Simultaneous read + write
 
-### Latency
+### 9.3.2 Latency
 - **Host-side**: `clock_gettime(CLOCK_MONOTONIC)` before/after MMIO access, averaged over 1000+ iterations
 - **FPGA-side**: Sniffer timestamp delta between RX TLP and TX response (2 ns resolution at 500 MHz)
 
-### DMA Transfer Time
+### 9.3.3 DMA Transfer Time
 Polling the done bit is not a usable completion time (each poll is a ~0.8 us
 BAR read, and C2H "done" only means the writes were issued). From v3 the
 transfer is completed by MSI-X vector 0 (`dma_test h2c_irq | c2h_irq | irq`):
@@ -63,16 +63,16 @@ transfer is completed by MSI-X vector 0 (`dma_test h2c_irq | c2h_irq | irq`):
 - For C2H the MSI-X follows the data MWrs (posted ordering); the tool checks
   that the data is in host memory when the interrupt arrives.
 
-## Hardware Measurements
+## 9.4 Hardware Measurements
 
-### Design v1 (Build 0x0D, commit 9e183aa)
+### 9.4.1 Design v1 (Build 0x0D, commit 9e183aa)
 
 **Design characteristics:**
 - Single-beat TLPs (8 bytes per TLP)
 - 1 outstanding transaction
 - 32/64 entry sniffers
 
-#### Latency
+#### 9.4.1.1 Latency
 
 | Metric | Access Size | Value | Method | Description |
 |--------|-------------|-------|--------|-------------|
@@ -81,7 +81,7 @@ transfer is completed by MSI-X vector 0 (`dma_test h2c_irq | c2h_irq | irq`):
 | AXI slave write | 8 bytes | ~2 ns (1 cycle) | Sniffer timestamps | Bridge → RAM: W handshake → B response |
 | AXI slave read | 8 bytes | ~4 ns (2 cycles) | Sniffer timestamps | Bridge → RAM: AR handshake → R data |
 
-#### Host Memory Fetch
+#### 9.4.1.2 Host Memory Fetch
 
 | Metric | Access Size | Value | Method | Description |
 |--------|-------------|-------|--------|-------------|
@@ -89,7 +89,7 @@ transfer is completed by MSI-X vector 0 (`dma_test h2c_irq | c2h_irq | irq`):
 
 - The first fetch likely includes an IOMMU IOTLB miss (page-table walk for the freshly mapped DMA buffer), so it is slower than later fetches.
 
-### Design v2 (Build 0x19, commit 17977b9)
+### 9.4.2 Design v2 (Build 0x19, commit 17977b9)
 
 **Design characteristics:**
 - Multi-beat TLPs (32 bytes per TLP), DMA burst engine (1-16 beats, default 8)
@@ -101,7 +101,7 @@ transfer is completed by MSI-X vector 0 (`dma_test h2c_irq | c2h_irq | irq`):
 
 **Measured:** 2026-12-14, 0 PCIe completion timeouts during all runs
 
-#### Latency
+#### 9.4.2.1 Latency
 
 | Metric | Access Size | Value | Method |
 |--------|-------------|-------|--------|
@@ -112,7 +112,7 @@ transfer is completed by MSI-X vector 0 (`dma_test h2c_irq | c2h_irq | irq`):
 | Host memory fetch, first | 32 bytes | ~2.3 us | Sniffer: TX MRd → RX CplD (`dma_test latency`) |
 | Host memory fetch, next | 32 bytes | ~0.63 us | Same trace, following MRd → CplD |
 
-#### DMA Functional Results
+#### 9.4.2.2 DMA Functional Results
 
 | Transfer | Size | Result |
 |----------|------|--------|
@@ -124,25 +124,25 @@ Whole-transfer times are intentionally not reported: host wall clock includes st
 overhead (~0.7 us per poll), and C2H "done" only means the posted writes were issued.
 See the host memory fetch latency above for the DMA read path.
 
-#### Throughput (derived)
+#### 9.4.2.3 Throughput (derived)
 
 | Direction | Size | Throughput | Limit |
 |-----------|------|------------|-------|
 | H2C | 4 KB | ~50 MB/s (estimate) | 1 outstanding 32 B read, ~0.63 us round trip (sniffer) |
 
-#### Notes
+#### 9.4.2.4 Notes
 - The first BAR read after each tool start takes ~6.4 us (one-time; excluded above).
 - The first host memory fetch likely includes an IOMMU IOTLB miss (page-table walk for the freshly mapped DMA buffer); later fetches hit the IOTLB.
 - All DMA runs verify the data.
 
-### Design v3 (Build 0x1B, commit fec3be3)
+### 9.4.3 Design v3 (Build 0x1B, commit fec3be3)
 
 Same datapath as v2 plus MSI-X (vector 0 = DMA done), so only the DMA
 completion measurements are new; everything else is as in v2.
 
 **Measured:** 2026-12-16
 
-#### DMA with MSI-X completion (host wall clock)
+#### 9.4.3.1 DMA with MSI-X completion (host wall clock)
 
 100 transfers per size and direction, all PASS, C2H data in host memory at
 interrupt time, no extra messages.
@@ -157,9 +157,9 @@ interrupt time, no extra messages.
 
 > These MSI-X tables (and `irq_trace` below) were taken unpinned, with the
 > MSI-X interrupt on its default core. Placement changes the results
-> considerably, see the [NUMA placement study](#numa-placement-study-build-0x1c).
+> considerably, see the [NUMA placement study](#945-numa-placement-study-build-0x1c).
 
-#### FPGA time vs. time outside the FPGA (`dma_test irq_trace`)
+#### 9.4.3.2 FPGA time vs. time outside the FPGA (`dma_test irq_trace`)
 
 Single traced transfer after a warm-up, from the PCIe sniffer:
 
@@ -182,7 +182,7 @@ Single traced transfer after a warm-up, from the PCIe sniffer:
   while the FPGA part is ~0.3 us. Likely interrupt CPU placement / idle
   states (not verified; check with IRQ affinity and CPU pinning).
 
-### Design v3 with completion write-back (Build 0x1C)
+### 9.4.4 Design v3 with completion write-back (Build 0x1C)
 
 Adds `ctrl.wb_en`: the DMA writes an 8-byte record to host memory after the
 data (and before the MSI-X), and the CPU polls that memory. Timing: setup
@@ -216,13 +216,13 @@ record in host memory.
 - H2C is bounded by the 32 B host reads (one outstanding), so the completion
   method matters little there (<3 us of ~90 us at 4 KB).
 
-### NUMA placement study (Build 0x1C)
+### 9.4.5 NUMA placement study (Build 0x1C)
 
 Where the tool, its buffers and the interrupt run changes the results by up
 to 44 %. All numbers: bitstream 0x1C, host wall clock, averages, iommufd
 backend.
 
-#### Topology
+#### 9.4.5.1 Topology
 
 | | |
 |---|---|
@@ -242,7 +242,7 @@ node. Short runs (100 iterations of a 90 us transfer = 9 ms) were not stable;
 the tables below use 100 iterations for latencies of a few us and 2000
 iterations (3 rounds, spread < 1 %) for the 4 KB H2C study.
 
-#### 1. CPU placement alone: BAR read latency
+#### 9.4.5.2 CPU placement alone: BAR read latency
 
 `dump_debug latency`, RAM read at 0x1100, no DMA buffer involved (3 runs):
 
@@ -258,7 +258,7 @@ iterations (3 rounds, spread < 1 %) for the 4 KB H2C study.
 A far core costs about 80-100 ns per BAR read (one socket hop). SMT sibling
 vs. other core makes no measurable difference.
 
-#### 2. CPU node x buffer node, three completion methods
+#### 9.4.5.3 CPU node x buffer node, three completion methods
 
 Same transfer, 100 iterations per cell, us (avg). `poll` = done bit over
 BAR0, `MSI-X` = interrupt on its default core, `wb` = write-back record.
@@ -279,7 +279,7 @@ BAR0, `MSI-X` = interrupt on its default core, `wb` = write-back record.
   etc.) move there too, which probably explains the near-CPU/far-buffer MSI-X
   increase (not isolated).
 
-#### 3. Why: cache coherence of the source buffer (H2C 4 KB, write-back)
+#### 9.4.5.4 Why: cache coherence of the source buffer (H2C 4 KB, write-back)
 
 The tool writes the 4 KB source buffer just before each H2C transfer, so its
 lines sit (modified) in that CPU's cache. The FPGA's 128 sequential 32 B
@@ -313,7 +313,7 @@ Per 32 B read (transfer time / 128):
 - A far buffer costs the FPGA about 0.13 us per read (+16.6 us per 4 KB)
   when the data comes from DRAM.
 
-#### 4. Interrupt placement (MSI-X, tool on CPU 24, buffer on node 1)
+#### 9.4.5.5 Interrupt placement (MSI-X, tool on CPU 24, buffer on node 1)
 
 The MSI-X vector's IRQ (`/proc/irq/<n>/smp_affinity_list`) was moved while
 the tool waited (`DMA_TEST_WAIT_FILE`), 2000 transfers per cell, busy-polling
@@ -336,7 +336,7 @@ eventfd read. us:
 - Caveat: this tool busy-polls the eventfd. A tool that sleeps in `poll()`
   would add scheduler wake-up latency; not measured.
 
-#### Practical settings for measurements
+#### 9.4.5.6 Practical settings for measurements
 
 1. Pin the tool to a core on the FPGA's node (`numactl --physcpubind=24`).
 2. Allocate the DMA buffers on that node (`--membind=1`, or first-touch
@@ -359,14 +359,14 @@ eventfd read. us:
 Open question: DDIO behaviour (whether the FPGA's writes land in the near
 socket's L3) was not measured directly.
 
-### Design v4 (Build 0x1D): variable-length TLPs up to 128 B
+### 9.4.6 Design v4 (Build 0x1D): variable-length TLPs up to 128 B
 
 DMA TLPs of 1 B to 128 B with byte-exact lengths (design notes in
-[Variable-Length TLPs](variable-tlp.md)). Timing: setup +0.012 ns, hold
+[2.3 TLP Rules](2-pcie-bridge/tlp-rules.md)). Timing: setup +0.012 ns, hold
 +0.007 ns. Measured 2026-12-18, `numactl --physcpubind=24 --membind=1`,
 iommufd backend, every transfer data-checked.
 
-#### Hardware checks
+#### 9.4.6.1 Hardware checks
 
 | Check | Result |
 |-------|--------|
@@ -379,7 +379,7 @@ Not tested on hardware: misaligned start refusal (`dma_test` uses the same
 offset on both sides; covered in simulation) and BAR reads over 32 B (the
 64 B read hung the host on 0x0D; not retried).
 
-#### 32 B vs. 128 B TLPs, same bitstream
+#### 9.4.6.2 32 B vs. 128 B TLPs, same bitstream
 
 `dma_test compare <size> 1000`, `burst_len` 4 (32 B TLPs, the v3 behaviour)
 and 16 (128 B, the v4 default) alternating, 3 rounds; average of the round
@@ -415,7 +415,7 @@ MSI-X completion (same runs): H2C 4 KB 80.45 -> 26.09 us, C2H 4 KB 9.11 ->
   traffic. Hence the A/B on one bitstream; the governor is still
   `schedutil`.
 
-#### align64
+#### 9.4.6.3 align64
 
 Transfer starting 8 B past a 64 B boundary (`DMA_TEST_OFFSET=8`, 4088 B),
 polled `dma_test h2c/c2h`, 100 runs each with `align64` off and on
@@ -430,15 +430,15 @@ No measurable difference: the differences are well inside the spread.
 With align64 the first TLP is 56 B and the transfer takes 33 TLPs instead
 of 32. It stays off by default.
 
-### Design v5 (Build 0x21): 512 B TLPs, TX credit checks
+### 9.4.7 Design v5 (Build 0x21): 512 B TLPs, TX credit checks
 
 DMA TLPs up to 512 B (the R-Tile and host MPS), multi-beat TX, TX credits
-checked ([design notes](variable-tlp.md#v5-512-b-tlps-and-tx-credits)).
+checked ([design notes](appendix/b-design-history.md#b2-512-b-tlps-and-tx-credits-v5-build-0x21)).
 Timing: setup 0.000 ns (met, no margin), hold +0.012 ns. Measured
 2026-12-18, `numactl --physcpubind=24 --membind=1`, iommufd backend,
 every transfer data-checked.
 
-#### Hardware checks
+#### 9.4.7.1 Hardware checks
 
 | Check | Result |
 |-------|--------|
@@ -453,7 +453,7 @@ every transfer data-checked.
 The root port grants finite P and NP credits, so the v5 credit check is
 active on this host (CPL is infinite, as for most root complexes).
 
-#### 32 B vs. 128 B vs. 512 B TLPs, same bitstream
+#### 9.4.7.2 32 B vs. 128 B vs. 512 B TLPs, same bitstream
 
 `dma_test compare <size> 1000` with `burst_len` 4 / 16 / 64 alternating, 3
 rounds; average of the round averages, us. Throughput = size / time with
@@ -487,18 +487,18 @@ C2H 9.62 / 7.42 / 6.26 us.
   traffic (H2C 4 KB 84.7 vs 76.9 us), so compare within a table, not across
   days.
 
-### Design v5, configurable DMA width (Builds 0x2F / 0x30 / 0x2E)
+### 9.4.8 Design v5, configurable DMA width (Builds 0x2F / 0x30 / 0x2E)
 
-DMA datapath width as a parameter ([design](axi-width.md)), the same RTL
+DMA datapath width as a parameter ([design](3-dma-engine/datapath-width.md)), the same RTL
 built at three widths: 0x2F 64-bit, 0x30 256-bit, 0x2E 512-bit, all
-meeting timing at 500 MHz ([timing](axi-width.md#timing-at-500-mhz)).
+meeting timing at 500 MHz ([timing](appendix/a-build-history.md#a2-dma-datapath-width-builds-0x22-0x30)).
 Measured 2026-12-19, `numactl --physcpubind=24 --membind=1`, CPU 24 at the
 `performance` governor (2.4 GHz) during the runs, iommufd backend, every
 transfer data-checked; same method as the Design v5 table
 (`dma_test compare <size> 1000`, `burst_len` 4 / 16 / 64, 3 rounds; rounds
 agree within 1 %).
 
-#### Hardware checks (each build)
+#### 9.4.8.1 Hardware checks (each build)
 
 | Check | 0x2F (64) | 0x30 (256) | 0x2E (512) |
 |-------|-----------|------------|------------|
@@ -517,7 +517,7 @@ byte-exact test confirms).
 9.12 vs. 9.14 / 9.15 us in the 0x2B rounds at the higher CPU clock, C2H
 3.13 vs. 3.13 us). Banking costs nothing at 64 bits.
 
-#### 64-bit vs. 256-bit vs. 512-bit DMA datapath
+#### 9.4.8.2 64-bit vs. 256-bit vs. 512-bit DMA datapath
 
 Write-back completion, us (average of the round averages); throughput =
 size / time at 512 B TLPs.
@@ -554,7 +554,7 @@ size / time at 512 B TLPs.
 - 32 B TLPs (128 chunks per 4 KB) gain little from width: per-chunk setup
   and the host round trip dominate.
 
-### v1 vs v2 Comparison
+### 9.4.9 v1 vs v2 Comparison
 
 | Metric | v1 (0x0D) | v2 (0x19) | Note |
 |--------|-----------|-----------|------|
@@ -566,18 +566,37 @@ size / time at 512 B TLPs.
 | DMA 1024 B / 4096 B | not measured | PASS / PASS | 0x17 (same R-Tile interface as v1): mismatch / host hang |
 | Bytes per TLP | 8 | 32 | |
 
-### Throughput
+### 9.4.10 Throughput
 
 Single-transfer DMA throughput for 32 B and 128 B TLPs is in
-[Design v4](#design-v4-build-0x1d-variable-length-tlps-up-to-128-b):
+[Design v4](#946-design-v4-build-0x1d-variable-length-tlps-up-to-128-b):
 H2C 4 KB 0.053 -> 0.182 GB/s, C2H 4 KB 0.73 -> 1.17 GB/s. 512 B TLPs in
-[Design v5](#design-v5-build-0x21-512-b-tlps-tx-credit-checks): H2C 4 KB
+[Design v5](#947-design-v5-build-0x21-512-b-tlps-tx-credit-checks): H2C 4 KB
 419 MB/s, C2H 4 KB 1254 MB/s.
 
 Still to do: multiple outstanding reads, TLPs over 128 B, back-to-back
 transfers (sustained rate) and bidirectional traffic.
 
-## Simulation Benchmarks
+### 9.4.11 DDR4 controller (Build 0x3C)
+
+512-bit DMA, 512 B TLPs, polled, 3 runs, NUMA-pinned (`numactl -N 1 -m
+1`), afi_clk 334.1 MHz. The DMA paths use the DDR4 window (local bit 33).
+
+| Path | 0x37 (bring-up sequencer) | 0x3C (controller) |
+|------|---------------------------|-------------------|
+| `ddr test` write / read + check, 1 MB - 8 GB | 753 / 565 MB/s | 19100 / 19150 MB/s (90 % of 21.3 GB/s) |
+| C2H from DDR4, 1 MB / 16 MB | 512 MB/s | 3135 / 3152 MB/s |
+| H2C to DDR4, 1 MB / 16 MB | 620 MB/s | 628 / 625 MB/s |
+
+- C2H from DDR4 now equals C2H from the local RAM (3127 MB/s for 4 KB on
+  0x2E): the DDR4 is no longer the limit; the C2H path is (one 512 B MWr
+  per chunk, chunk after chunk).
+- H2C is unchanged: one 512 B host read outstanding, about 0.8 us each.
+- The sequencer opened, accessed and closed a row per 64 B line (about 42
+  afi cycles); the controller needs 1.11 / 1.13 afi cycles per line for
+  the pattern test ([4.2](4-ddr4/mas.md)).
+
+## 9.5 Simulation Benchmarks
 
 Verilator, 500 MHz, from `tb/run_tests.sh bench` (`test_benchmark.cpp`):
 idealised testbench, no host or link latency.
@@ -592,7 +611,7 @@ idealised testbench, no host or link latency.
 v2 adds one cycle of read latency (synchronous M20K RAM read). These
 benchmarks exercise BAR accesses of 8 B, which v4 does not change.
 
-## Efficiency Analysis
+## 9.6 Efficiency Analysis
 
 **TLP efficiency with 32-byte payloads (up to v3):**
 ```
@@ -607,9 +626,9 @@ Efficiency: 32 / (32 + 20) = 61.5%
 2. Payload size: 512 B since v5, the R-Tile and host maximum
 3. 64-bit AXI vs 512-bit AVST native interface (4 GB/s at 500 MHz)
 
-## Optimization Roadmap
+## 9.7 Optimization Roadmap
 
-### Phase 1: Larger Payloads (Easy)
+### 9.7.1 Phase 1: Larger Payloads (Easy)
 Increase Max Payload Size from 32B to 128B or 256B. **128 B done in v4, 512 B in v5** (H2C 4 KB 2.5x over 128 B)
 (H2C 4 KB 3.4x, C2H 4 KB 1.6x faster; the link-efficiency column below
 matters less than the round-trip count while one read is outstanding).
@@ -621,54 +640,28 @@ matters less than the round-trip count while one read is outstanding).
 | 128B | 16 | 86.5% | ~1.4x |
 | 256B | 32 | 92.7% | ~1.5x |
 
-### Phase 2: Multiple Outstanding (Medium)
-Issue multiple MRd requests before waiting for completions.
+### 9.7.2 Phase 2: Multiple Outstanding (Medium)
+Issue multiple MRd requests before waiting for completions. **Next**: H2C
+(to the local RAM and to DDR4) is limited to about 0.63 GB/s by one host
+read outstanding.
 
 **Expected gain:** 2-4x throughput by hiding memory latency
 
-### Phase 3: Wider Datapath (Hard)
-Use native 512-bit AVST interface instead of 64-bit AXI.
+### 9.7.3 Phase 3: Wider Datapath (Hard)
+Use native 512-bit AVST interface instead of 64-bit AXI. **Done in v5**
+(configurable `DMA_DATA_W`, 512 bits at 500 MHz, [3.3](3-dma-engine/datapath-width.md)).
 
 **Expected gain:** Up to 8x by matching R-Tile native width
 
-### Phase 4: Scatter-Gather DMA (Medium)
+### 9.7.4 Phase 4: Scatter-Gather DMA (Medium)
 Descriptor-based transfers for zero-copy I/O.
 
-## Timing Analysis History
+## 9.8 Timing Analysis History
 
-| Build | Revision | Setup Slack | Notes |
-|-------|----------|-------------|-------|
-| 0x0D | 9e183aa | - | Baseline |
-| 0x0E | b6a816b | -1.621 ns | Expanded sniffers caused timing failure |
-| 0x0F | b2bf013 | TBD | Block RAM fix |
-| 0x12 | 5692d3c | -1.353 ns | Fails: PCIe sniffer trace RAM in FFs, BAR read return path, reset recovery |
-| 0x13 | 907435e | -0.654 ns | Sniffer M20K, registered read return, local reset sync (recovery fixed) |
-| 0x14 | 907435e+ | -0.878 ns | axi_ram registered write (did not help: RAM was not inferred as M20K) |
-| 0x15 | 907435e+ | +0.083 ns | axi_ram synchronous read -> M20K. First build to close 500 MHz |
-| 0x17 | 662ae0a | +0.036 ns | + DMA/bridge bug fixes, write staging removed |
-| 0x18 | 662ae0a+ | +0.050 ns | + RX segment FIFO, TX readyLatency adapter |
-| 0x19 | 17977b9 | +0.043 ns | + R-Tile credit init fix. **Design v2**, hardware-verified (see above) |
-| 0x1A | fe64b94 | +0.017 ns | + MSI-X table, bridge 1-DW/CplD fixes. MSI-X offsets wrong (bytes, IP takes QWORDs) |
-| 0x1B | fec3be3 | +0.017 ns | + MSI-X offsets fixed. **Design v3**, hardware-verified (see above) |
-| 0x1C | working tree | +0.128 ns | + completion write-back (hold +0.004 ns) |
-| 0x1D | 0df0dbe+ | +0.012 ns | + 128 B variable-length TLPs, byte-exact DMA (hold +0.007 ns). **Design v4**, hardware-verified (see above) |
-| 0x1E | 75692d7+ | -0.576 ns | + 512 B TLPs, TX credit checks. Fails: combinational credit compare into the TX arbiter and `rx_st_ready` (6165 endpoints) |
-| 0x1F | 75692d7+ | -0.205 ns | Credit checks registered. Fails: CplD write into the 64-entry read buffer, TX adapter flags read from RAM (4968 endpoints) |
-| 0x20 | 75692d7+ | -0.006 ns | CplD write stage, adapter flags in registers. Fails: read buffer write-enable decode (3 endpoints) |
-| 0x21 | 75692d7+ | 0.000 ns | Write-enable mask precomputed from the write pointer (hold +0.012 ns). **Design v5**, hardware-verified (see above). No margin |
-| 0x22 | 037d86b+ | -0.076 ns | v5 configurable width, DMA datapath 64-bit. Fails: chunk limits and beat count in one cycle |
-| 0x23 | 037d86b+ | -0.309 ns | v5 configurable width, 512-bit. Fails setup (as 0x22) and recovery -0.072 ns (reset fan-out to wide data registers) |
-| 0x24 | 037d86b+ | +0.003 ns | v5 configurable width, 64-bit, beat count in its own state. Met (hold +0.009 ns) |
-| 0x25 | 037d86b+ | -0.230 ns | v5 configurable width, 512-bit, data registers without reset (recovery +0.210 ns). Fails: wide gather / scatter and RX paths ([details](axi-width.md#timing-at-500-mhz)) |
-| 0x26-0x2A | 037d86b+ | -0.054 .. -0.119 ns | v5 configurable width, 512-bit: further fixes move the worst path around; 0x2A shows congestion (194 path groups, IP internals included) |
-| 0x2B | 037d86b+ | +0.067 ns | v5 configurable width, 64-bit, final RTL (hold +0.001 ns) |
-| 0x2C | 037d86b+ | 0.000 ns | v5 configurable width, **256-bit**, same RTL (hold +0.005 ns). No margin |
-| 0x2D | 037d86b+ | +0.027 ns | v5 configurable width, 512-bit, banked lane-aligned buffers: setup met. Fails recovery -0.031 ns (reset into the `bmem` block RAM read address, 976 endpoints) |
-| 0x2E | 037d86b+ | +0.011 ns | v5 configurable width, **512-bit**, `brow` without reset. Met (hold +0.018 ns, recovery +0.496 ns) |
-| 0x2F | 037d86b+ | +0.138 ns | v5 configurable width, 64-bit, same RTL as 0x2E. Met (hold +0.017 ns) |
-| 0x30 | 037d86b+ | +0.110 ns | v5 configurable width, 256-bit, same RTL as 0x2E. Met (hold +0.013 ns) |
+Moved to [A. Build History](appendix/a-build-history.md): every build
+with its setup slack and the fix that followed.
 
-## Test Commands
+## 9.9 Test Commands
 
 ```bash
 # Latency test (BAR read wall clock + FPGA-internal MRd->CplD)

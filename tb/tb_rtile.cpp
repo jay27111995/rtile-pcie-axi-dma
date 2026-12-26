@@ -1315,7 +1315,7 @@ test13:
 
   {
     //=========================================================================
-    // Variable-length TLPs, byte-exact DMA (docs/variable-tlp.md)
+    // Variable-length TLPs, byte-exact DMA (docs/2-pcie-bridge/tlp-rules.md)
     //=========================================================================
     // Guard bytes around every range must stay untouched; every TLP the DUT
     // sends is checked (MPS, 4 KB, byte enables, <= 512 B, TX credits).

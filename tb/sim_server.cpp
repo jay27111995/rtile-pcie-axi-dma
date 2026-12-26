@@ -13,15 +13,15 @@
 //   * TX Avalon-ST readyLatency = 3   (from .sopcinfo, p0_tx_st*)
 //       a TX beat at cycle k is only legal if tx_st_ready was high at k-3;
 //       violations are counted and reported.
-//   * R-Tile segment rules (UG-20316 4.3.1, docs/variable-tlp.md): RX TLPs
-//     start on any of the four 256-bit segments (up to 3 per cycle) and
+//   * R-Tile segment rules (UG-20316 4.3.1, docs/2-pcie-bridge/tlp-rules.md):
+//     RX TLPs start on any of the four 256-bit segments (up to 3 per cycle) and
 //     continue into the next cycle; TX TLPs may only start on st0/st2 and are
 //     checked (EOP segment, valid held SOP..EOP while the IP is ready).
 //   * RX credits per the R-Tile init/ack protocol (Intel example app):
 //     packed per-type counts, 0 initial credits = infinite; exhaustion of a
 //     credit type blocks delivery and is reported.
 //   * Host latencies: BAR MMIO read ~850-900 ns, DMA host-memory read
-//     completion 3-4 us (docs/performance.md). A posted MMIO write costs the
+//     completion 3-4 us (docs/9-performance.md). A posted MMIO write costs the
 //     CPU wr_gap cycles before its next access (issue cost, not a latency).
 //   * Completion timeout: a BAR read with no CplD returns all-ones, exactly
 //     like a real root complex, and is reported as COMPLETION TIMEOUT.
@@ -109,8 +109,8 @@ struct Timed {
 
 static std::deque<Timed> rx_pending; // in flight host -> R-Tile (time ordered)
 static std::deque<Tlp> rx_q;         // at R-Tile, waiting for ready/credits
-// Segment model (docs/variable-tlp.md): RX TLPs may start on any segment,
-// TX TLPs only on st0/st2
+// Segment model (docs/2-pcie-bridge/tlp-rules.md): RX TLPs may start on any
+// segment, TX TLPs only on st0/st2
 static rtile::Packer rx_packer(rtile::RX_START_MASK, 3);
 static rtile::Reassembler tx_reasm(rtile::Reassembler::TX);
 static rtile::TxCredits tx_crdt;

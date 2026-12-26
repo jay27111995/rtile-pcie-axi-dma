@@ -4,7 +4,7 @@
 // Pure C++ (no Verilator) so it can be unit-tested (test_rtile_model.cpp) and
 // used by sim_server. Rules: R-Tile Avalon-ST IP User Guide UG-20316 section
 // 4.3.1 (x16, double-width: four 256-bit data / 128-bit header segments) and
-// PCIe Base 6.0 (see docs/variable-tlp.md).
+// PCIe Base 6.0 (see docs/2-pcie-bridge/tlp-rules.md).
 //
 //   Packer      TLPs -> per-cycle segment beats
 //                 RX (host -> FPGA): a TLP may start on any segment, at most

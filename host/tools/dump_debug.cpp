@@ -849,7 +849,7 @@ void msix_dump(pcie::Bar &bar) {
 }
 
 //=============================================================================
-// DDR4 bring-up test (BAR0 0x9000, rtl/ddr_test.sv, docs/ddr.md)
+// DDR4 bring-up test (BAR0 0x9000, rtl/ddr_test.sv, docs/4-ddr4/spec.md)
 //=============================================================================
 static const uint32_t DDR_BASE = 0x9000;
 static const uint32_t DDR_STATUS = DDR_BASE + 0x000, DDR_CMD = DDR_BASE + 0x008,

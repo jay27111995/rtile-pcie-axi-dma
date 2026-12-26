@@ -22,7 +22,7 @@
 //                      host_addr[2:0] != local_addr[2:0])
 //   0x10: host_addr  - 64-bit host memory address
 //   0x18: local_addr - 34-bit local address: < 4 KB local RAM, bit 33 set:
-//                      DDR4 (8 GB, local 0x2_0000_0000, docs/ddr.md)
+//                      DDR4 (8 GB, local 0x2_0000_0000, docs/4-ddr4/spec.md)
 //   0x20: length     - bytes to transfer
 //   0x28: burst_len  - chunk size in QWs of 8 B (1-64, default 64 = 512 B),
 //                      independent of the AXI width DW

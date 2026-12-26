@@ -1,8 +1,8 @@
 //-----------------------------------------------------------------------------
 // ddr4_ctrl - DDR4 command scheduler on the EMIF hard PHY (AFI, quarter rate)
 //-----------------------------------------------------------------------------
-// Everything runs on afi_clk (docs/ddr.md). Takes 64 B line requests in
-// order and returns read data in order.
+// Everything runs on afi_clk (docs/4-ddr4/mas.md). Takes 64 B line
+// requests in order and returns read data in order.
 //
 //   * open-page policy: a row stays open until a request needs another row
 //     in the same bank (PRE, then ACT) or a refresh closes all banks

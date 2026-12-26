@@ -9,7 +9,7 @@
 //   - TX arbitration between BAR completions, host MRd, host MWr, MSI-X
 //   - Credit management via rtile_crdt
 //   - CplD routing back to AXI master initiator
-//   - Variable-length TLPs up to 512 B (docs/variable-tlp.md):
+//   - Variable-length TLPs up to 512 B (docs/2-pcie-bridge/tlp-rules.md):
 //       RX: one 256-bit segment beat per cycle; a TLP longer than one
 //           segment arrives as a header beat (hvalid, sop) followed by
 //           data-only beats up to eop
@@ -148,7 +148,7 @@ module pcie_axi_bridge
   localparam int MAXB = 64;  // max QWs (8 B) per host TLP = 512 B
   // Host port beats: MQ QWs; a burst starts at its address, lane j of beat k
   // holds request QW k*MQ + j - off (off = address QW mod MQ). The exact QW
-  // count comes on *user (docs/axi-width.md).
+  // count comes on *user (docs/3-dma-engine/datapath-width.md).
   localparam int MQ = M_DATA_W / 64;
   localparam int MLQ = $clog2(MQ);
   initial begin

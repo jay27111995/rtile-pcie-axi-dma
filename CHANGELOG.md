@@ -4,7 +4,7 @@
 
 **On-board DDR4 channel 0 (8 GB) reached through the EMIF hard PHY in
 PHY-only mode; calibration and all 8 GB hardware-verified on build 0x32
-(512-bit, timing met). See [DDR4](docs/ddr.md).**
+(512-bit, timing met). See [DDR4](docs/4-ddr4/spec.md).**
 
 - `rtl/ddr_test.sv`: BAR0 0x9000 test block. Fixed command sequence per
   64 B burst (ACT, RD / WR, PRE) on the AFI, refresh every 7.5 us,
@@ -29,7 +29,7 @@ PHY-only mode; calibration and all 8 GB hardware-verified on build 0x32
   `dma_test <dev> ddr [size] [iters]` (host -> DDR -> host round trip).
   Shared PHY + DDR4 model (`tb/ddr4_model.h`): `tb_ddr` 37 checks,
   `tb_rtile` test 32. Builds 0x33-0x36: implicit nets, timing and the
-  reset bug (see [DDR4](docs/ddr.md)). Build 0x37: all checks pass,
+  reset bug (see [DDR4](docs/4-ddr4/spec.md)). Build 0x37: all checks pass,
   45/45 small and 64 KB - 64 MB round trips byte-exact; H2C 620 MB/s,
   C2H 512 MB/s (bring-up sequencer).
   - **SOF:** `pcie-bridge-revid-0x37-w512-git-v1.0-79-g037d86b-dirty-md5-b4d52abad30b374d5bf0e4f67063a142.sof`
@@ -40,13 +40,13 @@ PHY-only mode; calibration and all 8 GB hardware-verified on build 0x32
 Configurable DMA datapath width: simulation-verified at 64-1024 bits; timing
 met at 500 MHz for 64, 256 and 512 bits (0x2E, 512-bit: banked, lane-aligned
 buffers, see
-[DMA Datapath Width](docs/axi-width.md#timing-at-500-mhz)).
+[DMA Datapath Width](docs/appendix/a-build-history.md#a2-dma-datapath-width-builds-0x22-0x30)).
 Hardware-verified at 64 (0x2F), 256 (0x30) and 512 bits (0x2E), same RTL;
 512-bit vs 64-bit: C2H 4 KB 2.39x (3.1 GB/s), H2C 4 KB 1.36x (see
 Performance).**
 
 ### Configurable DMA datapath width (after 0x21)
-See [DMA Datapath Width](docs/axi-width.md).
+See [DMA Datapath Width](docs/3-dma-engine/datapath-width.md).
 - `DMA_DATA_W` (64 / 128 / 256 / 512 / 1024, default 512) sets the AXI data
   width of the DMA engine's local and host ports, the bridge's host port
   and the local RAM. BAR access stays 64-bit (lane adapter in `top`).
@@ -95,7 +95,7 @@ See [DMA Datapath Width](docs/axi-width.md).
 
 
 ### Changes
-See [Variable-Length TLPs, v5](docs/variable-tlp.md#v5-512-b-tlps-and-tx-credits).
+See [Variable-Length TLPs, v5](docs/appendix/b-design-history.md#b2-512-b-tlps-and-tx-credits-v5-build-0x21).
 - DMA TLPs up to 512 B (the R-Tile and host MPS): `burst_len` 1-64,
   default 64 (was 16). MRd/MWr buffers of 64 beats in the DMA engine and
   bridge.
@@ -138,7 +138,7 @@ See [Variable-Length TLPs, v5](docs/variable-tlp.md#v5-512-b-tlps-and-tx-credits
 **Hardware-verified on build 0x1D.**
 
 ### Changes
-See [Variable-Length TLPs](docs/variable-tlp.md) for rules and decisions.
+See [Variable-Length TLPs](docs/2-pcie-bridge/tlp-rules.md) for rules and decisions.
 - DMA: byte-exact lengths 1 B - 4 KB with AXI strobes and MWr First/Last
   DW byte enables (no rounding up to 8 B). Chunks of up to `burst_len`
   beats, default 16 = 128 B (was 4 = 32 B), never crossing a 4 KB host
@@ -262,7 +262,7 @@ dump_debug status/test/latency, dma_test regs, polled h2c/c2h 8 B - 4 KB,
 | FPGA 0x1B: dma_test irq_trace 64 / 256 B | PASS |
 
 ### Performance
-See [Performance](docs/performance.md) for hardware and simulation measurements of this version.
+See [Performance](docs/9-performance.md) for hardware and simulation measurements of this version.
 
 ### Known Issues
 - MSI-X Enable / Function Mask are not observed (no R-Tile configuration
@@ -304,7 +304,7 @@ See [Performance](docs/performance.md) for hardware and simulation measurements 
 | FPGA: dma_test h2c 64 x10, c2h 256 x10 | 20/20 PASS |
 
 ### Performance
-See [Performance](docs/performance.md) for hardware and simulation measurements of this version.
+See [Performance](docs/9-performance.md) for hardware and simulation measurements of this version.
 
 ### Known Issues
 - PCIe link trains at 16 GT/s (Gen4) instead of 32 GT/s
@@ -339,7 +339,7 @@ See [Performance](docs/performance.md) for hardware and simulation measurements 
 | FPGA: dma_test latency | PASS |
 
 ### Performance
-See [Performance](docs/performance.md) for hardware and simulation measurements of this version.
+See [Performance](docs/9-performance.md) for hardware and simulation measurements of this version.
 
 ### Known Issues
 - `bw_test` disabled - rapid BAR accesses cause PCIe link hang (needs RTL flow control fix)

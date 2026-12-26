@@ -8,7 +8,7 @@
 //   0x4000-0x5FFF: AXI Slave Sniffer (128-entry, BAR access)
 //   0x6000-0x7FFF: AXI Master Sniffer (256-entry, DMA to host)
 //   0x8000-0x8FFF: MSI-X Table (0x8000) + PBA (0x8800)
-//   0x9000-0x9FFF: DDR4 bring-up test (ddr_test, docs/ddr.md)
+//   0x9000-0x9FFF: DDR4 bring-up test (ddr_test, docs/4-ddr4/spec.md)
 //   (decoded on address bits [15:12]; the 4 MB BAR aliases every 64 KB)
 //
 // All sniffers share a global timestamp for event correlation.
@@ -615,7 +615,7 @@ module top
   );
 
   //=========================================================================
-  // DDR4 bring-up test - 0x9000-0x9FFF (docs/ddr.md)
+  // DDR4 bring-up test - 0x9000-0x9FFF (docs/4-ddr4/spec.md)
   //=========================================================================
   logic ddr_awready, ddr_wready, ddr_bvalid;
   logic ddr_arready, ddr_rvalid;

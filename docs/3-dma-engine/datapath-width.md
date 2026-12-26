@@ -1,19 +1,19 @@
-# Configurable DMA Datapath Width (v5, after build 0x21)
+# 3.3 DMA Datapath Width
 
 The DMA datapath (DMA engine local and host ports, the bridge's host-side
 AXI port, the local RAM) has a configurable data width, `DMA_DATA_W`:
 64, 128, 256, 512 or 1024 bits, default 512. BAR access (host to the
 registers and the RAM) stays 64-bit. Measurements are in
-[Performance](performance.md); this page holds the design.
+[9. Performance](../9-performance.md); this page holds the design.
 
-## Why
+## 3.3.1 Why
 
 With 64-bit AXI at 500 MHz each 512 B chunk is copied twice at 8 B per
 cycle (local RAM -> DMA buffer -> bridge for C2H, the reverse for H2C):
 2 x 64 beats = 256 ns per chunk, about 2 us of a 4 KB C2H transfer
 (3.27 us on build 0x21). At 512 bits the copies take 2 x 8 beats = 32 ns.
 
-## Setting the width
+## 3.3.2 Setting the width
 
 | Where | How |
 |-------|-----|
@@ -24,7 +24,7 @@ cycle (local RAM -> DMA buffer -> bridge for C2H, the reverse for H2C):
 Software does not change: register map, `burst_len` and the host tools are
 the same for every width.
 
-## Design
+## 3.3.3 Design
 
 - **Units:** chunks and `burst_len` stay in QWs (8 B), 1-64 (512 B), for any
   width. A beat holds Q = `DMA_DATA_W` / 64 QWs.
@@ -69,29 +69,15 @@ the same for every width.
   and the burst length in beats of the configured width.
 - **With 64 bits** (Q = 1, off = 0) the logic reduces to v5.
 
-## Timing at 500 MHz
+## 3.3.4 Timing at 500 MHz
 
 The first 512-bit builds failed by about 0.2 ns in many places. Pipelining
 fixed 64 and 256 bits; 512 bits needed banked buffers (0x2D) and a
-reset-free RAM read address (0x2E). All fixes keep the function:
+reset-free RAM read address (0x2E). Builds 0x2E (512), 0x2F (64) and 0x30
+(256) meet timing with the same RTL. Build by build:
+[A.2](../appendix/a-build-history.md#a2-dma-datapath-width-builds-0x22-0x30).
 
-| Build | Width | Setup | Recovery | Fix that followed |
-|-------|-------|-------|----------|-------------------|
-| 0x22 | 64 | -0.076 ns | +0.361 | chunk limits and beat count in one cycle -> `CALC_BEATS` state (one cycle per chunk) |
-| 0x23 | 512 | -0.309 ns | -0.072 ns | as 0x22; recovery: the core reset reached thousands of new wide data registers -> data-only registers (R / W beats, CplD stage, BAR CplD buffer) without reset |
-| 0x24 | 64 | +0.003 ns | +0.417 | met |
-| 0x25 | 512 | -0.230 ns | +0.210 | ~40 path groups at -0.17 .. -0.23 ns (grouped with `quartus_sta`): `rx_st_ready` from registers only (`dma_block_r`); R beat gather with per-lane index registers and a registered "QWs needed"; DMA scatter row / lane per entry and gather positions per lane in registers; CplD counts for the header and continuation beats computed in parallel, the tag compare only selects |
-| 0x26 | 512 | -0.054 ns | +0.232 | chunk limits: two registered halves combined a cycle later (`CALC_MIN`), `last_chunk` registered (removal -0.013 ns on the same register) |
-| 0x28 | 512 | -0.071 ns | +0.295 | CplD stage registers (data, pointer, count, mask) load every cycle, only `cplw_valid` is qualified |
-| 0x2A | 512 | -0.119 ns | +0.245 | 1127 paths in 194 groups at -0.07 .. -0.12 ns, including Intel IP internals and RX FIFO RAM outputs: routing congestion from the wide lane muxes (each of the four 64-entry QW buffers has an 8:1 lane select per entry and a 64:1 select per lane). Not fixed by more stages |
-| 0x2B | 64 | +0.067 ns | +0.532 | met (hold +0.001 ns), same RTL as 0x2A |
-| 0x2C | 256 | 0.000 ns | +0.273 | met (hold +0.005 ns), same RTL. The widest width that closes with the per-entry lane muxes -> banked, lane-aligned buffers (DMA engine and bridge MRd buffer, see Design) |
-| 0x2D | 512 | +0.027 ns | -0.031 ns | setup met, congestion gone. Recovery: 976 endpoints, all from the DMA reset synchronizer to the `bmem` block RAMs. Quartus folds the read-address register `brow` into the RAM and keeps its async clear, so one reset reaches every RAM port -> `brow` in its own block without reset (loaded at the end of each read, before the first gather) |
-| **0x2E** | **512** | **+0.011 ns** | +0.496 | **met** (hold +0.018 ns, removal +0.164 ns) |
-| **0x2F** | **64** | **+0.138 ns** | +0.410 | **met** (hold +0.017 ns, removal +0.194 ns), same RTL as 0x2E (0x2B: +0.067 ns) |
-| **0x30** | **256** | **+0.110 ns** | +0.370 | **met** (hold +0.013 ns, removal +0.163 ns), same RTL as 0x2E (0x2C: 0.000 ns) |
-
-## Tests
+## 3.3.5 Tests
 
 | Test | Coverage |
 |------|----------|

@@ -1,5 +1,5 @@
 // ddr4_model.h - AFI-level model of the EMIF hard PHY (PHY-only, quarter
-// rate) and a DDR4 device behind it (docs/ddr.md). Used by tb_ddr (top
+// rate) and a DDR4 device behind it (docs/4-ddr4). Used by tb_ddr (top
 // ddr_test) and tb_rtile (top top); both have the same AFI port names.
 //
 //   * calibration: afi_cal_success after cal_cycles, afi_wlat = wlat; no

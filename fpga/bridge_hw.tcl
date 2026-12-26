@@ -421,7 +421,7 @@ add_interface_port tx_st0_misc tx_st3_pvalid_o tx_st3_pvalid Output 1
 
 #
 # connection point ddr4: DDR4 channel 0 pins of the PHY-only EMIF inside
-# axi_bridge_hw (exported as ddr4_<role>, docs/ddr.md)
+# axi_bridge_hw (exported as ddr4_<role>, docs/4-ddr4/spec.md)
 #
 add_interface ddr4 conduit end
 set_interface_property ddr4 associatedClock ""

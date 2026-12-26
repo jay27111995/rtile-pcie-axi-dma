@@ -705,10 +705,11 @@ bool test_irq_trace(pcie::Device &dev, DmaBuffer &buf, uint32_t size,
 //=============================================================================
 // Main
 //=============================================================================
-// DMA to / from DDR4 (local 0x2_0000_0000, docs/ddr.md): buffer A (pattern)
-// -> DDR (H2C), DDR -> buffer B (C2H). B must equal A in [off, off + size)
-// and keep its 0xEE sentinel in the 64 bytes around it. off from
-// DMA_TEST_OFFSET (host and DDR), DDR base offset from DMA_TEST_DDR.
+// DMA to / from DDR4 (local 0x2_0000_0000, docs/4-ddr4/spec.md):
+// buffer A (pattern) -> DDR (H2C), DDR -> buffer B (C2H). B must equal A
+// in [off, off + size) and keep its 0xEE sentinel in the 64 bytes around
+// it. off from DMA_TEST_OFFSET (host and DDR), DDR base offset from
+// DMA_TEST_DDR.
 #define DDR_LOCAL_BASE 0x200000000ULL
 static int test_ddr(pcie::Device &dev, uint32_t size, int iters) {
   Bar &bar = dev.bar(0);
