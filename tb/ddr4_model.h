@@ -5,8 +5,9 @@
 //   * calibration: afi_cal_success after cal_cycles, afi_wlat = wlat; no
 //     command allowed before
 //   * every command decoded per slot at memory-clock time and checked:
-//     ACT on a closed bank (tRP, tRC, tRRD, tRFC), RD / WR on the open row
-//     after tRCD with BL8 and an aligned column, PRE after tRAS / write
+//     ACT on a closed bank (tRP, tRC, tRRD_S/L, tFAW, tRFC), RD / WR in slot
+//     0 on the open row after tRCD with BL8 and an aligned column (tCCD_S/L,
+//     tWTR_S/L, tRTW), PRE after tRAS / write
 //     recovery / tRTP, REF with all banks closed, refresh interval
 //   * write data exactly wlat cycles after WR with a DQS preamble and ODT;
 //     afi_dm_n bit b*9+k = 0 masks byte k of beat b
@@ -25,7 +26,12 @@ namespace ddr4 {
 
 // DDR4-2666 in memory clocks (0.75 ns), preset values rounded up
 static const int64_t tRCD = 18, tRP = 18, tRAS = 43, tRC = 61, tRTP = 10,
-                     tWR = 20, CWL = 16, tRFC = 467, tREFI = 10400, tRRD = 4;
+                     tWR = 20, CWL = 16, CL = 21, tRFC = 467, tREFI = 10400;
+// Back-to-back rules: _S between bank groups, _L within one bank group.
+// tWTR counts from the end of write data (WR + CWL + 4); tRTW is the
+// read-to-write bus turnaround (CL + BL/2 + 2 - CWL)
+static const int64_t tRRD_S = 4, tRRD_L = 6, tCCD_S = 4, tCCD_L = 6, tWTR_S = 3,
+                     tWTR_L = 9, tFAW = 28, tRTW = CL + 4 + 2 - CWL;
 static const int64_t NEVER = -1000000000;
 
 inline uint64_t mkkey(int bg, int ba, int row, int col) {
@@ -55,7 +61,13 @@ struct Model {
     int64_t t_act = NEVER, t_pre = NEVER, t_rd = NEVER, t_wr = NEVER;
   };
   Bank bank[16];
-  int64_t t_ref = NEVER, t_last_act = NEVER, max_ref_gap = 0;
+  int64_t t_ref = NEVER, max_ref_gap = 0;
+  // Last ACT / RD / WR per bank group and the last 4 ACTs (tFAW)
+  int64_t bg_act[4] = {NEVER, NEVER, NEVER, NEVER};
+  int64_t bg_rd[4] = {NEVER, NEVER, NEVER, NEVER};
+  int64_t bg_wr[4] = {NEVER, NEVER, NEVER, NEVER};
+  int64_t faw[4] = {NEVER, NEVER, NEVER, NEVER};
+  int faw_i = 0;
   int refs = 0, violations = 0, writes = 0, reads = 0;
   std::map<uint64_t, std::array<uint64_t, 8>> mem;
   uint64_t afi_cyc = 0;
@@ -66,6 +78,7 @@ struct Model {
     uint64_t cyc;
     uint64_t key;
     bool drop;
+    std::array<uint64_t, 8> d; // read: line at the RD command
   };
   std::deque<Pend> pw, pr;
 
@@ -111,12 +124,17 @@ struct Model {
         violation("ACT before tRC", t);
       if (t - t_ref < tRFC)
         violation("ACT before tRFC", t);
-      if (t - t_last_act < tRRD)
-        violation("ACT before tRRD", t);
+      for (int g = 0; g < 4; g++)
+        if (t - bg_act[g] < (g == bg ? tRRD_L : tRRD_S))
+          violation(g == bg ? "ACT before tRRD_L" : "ACT before tRRD_S", t);
+      if (t - faw[faw_i] < tFAW)
+        violation("ACT before tFAW (5th ACT)", t);
       b.open = true;
       b.row = a;
       b.t_act = t;
-      t_last_act = t;
+      bg_act[bg] = t;
+      faw[faw_i] = t;
+      faw_i = (faw_i + 1) % 4;
       return;
     }
     int cmd = (a >> 14) & 7;
@@ -128,17 +146,39 @@ struct Model {
         violation("RD/WR before tRCD", t);
       if ((a & 7) != 0 || !a12 || a10)
         violation("RD/WR: column not aligned, not BL8 or auto-precharge", t);
+      if (slot != 0)
+        violation("RD/WR not in slot 0", t);
+      for (int g = 0; g < 4; g++) {
+        bool same = g == bg;
+        int64_t last = bg_rd[g] > bg_wr[g] ? bg_rd[g] : bg_wr[g];
+        if (t - last < (same ? tCCD_L : tCCD_S))
+          violation(same ? "RD/WR before tCCD_L" : "RD/WR before tCCD_S", t);
+        if (cmd == 5 && t - (bg_wr[g] + CWL + 4) < (same ? tWTR_L : tWTR_S))
+          violation(same ? "RD before tWTR_L" : "RD before tWTR_S", t);
+        if (cmd == 4 && t - bg_rd[g] < tRTW)
+          violation("WR before tRTW", t);
+      }
       uint64_t key = mkkey(bg, ba, b.row, a & 0x3FF);
       if (cmd == 4) {
         b.t_wr = t;
+        bg_wr[bg] = t;
         if ((dut->afi_odt & 0xF) != 0xF)
           violation("WR without ODT", t);
-        pw.push_back({afi_cyc + wlat, key, false});
+        pw.push_back({afi_cyc + wlat, key, false, {}});
       } else {
         b.t_rd = t;
-        if (slot != 0 || dut->afi_rdata_en_full != 0xF)
+        bg_rd[bg] = t;
+        if (dut->afi_rdata_en_full != 0xF)
           violation("RD without afi_rdata_en_full", t);
-        pr.push_back({afi_cyc + rlat, key, drop_next_read});
+        // The line as it is at the RD command: a later WR to it (after
+        // tRTW) lands before this data returns but must not change it
+        Pend p{afi_cyc + rlat, key, drop_next_read, {}};
+        auto it = mem.find(key);
+        if (it != mem.end())
+          p.d = it->second;
+        else
+          p.d.fill(0xA5A5A5A5A5A5A5A5ull);
+        pr.push_back(p);
         drop_next_read = false;
       }
     } else if (cmd == 2) { // PRE
@@ -214,12 +254,11 @@ struct Model {
       Pend p = pr.front();
       pr.pop_front();
       if (!p.drop) {
-        auto it = mem.find(p.key);
         uint32_t *w = dut->afi_rdata.data();
         for (int i = 0; i < 18; i++)
           w[i] = 0;
         for (int q = 0; q < 8; q++) {
-          uint64_t d = it != mem.end() ? it->second[q] : 0xA5A5A5A5A5A5A5A5ull;
+          uint64_t d = p.d[q];
           for (int i = 0; i < 64; i++)
             if ((d >> i) & 1)
               w[(q * 72 + i) / 32] |= 1u << ((q * 72 + i) % 32);

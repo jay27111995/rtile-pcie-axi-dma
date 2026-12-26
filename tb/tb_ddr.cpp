@@ -226,8 +226,12 @@ int main(int argc, char **argv) {
       pm &= it != M.mem.end() && it->second[q] == pat(i, q, seed);
   }
   check("model: pattern bursts at the linear address map", pm);
-  check("refreshes issued (REFCNT and model)",
-        rd(0x058) > 0 && M.refs - refs0 > 10);
+  printf("    3000 bursts: write %llu, read + check %llu afi cycles"
+         " (%.2f / %.2f cycles per burst)\n",
+         (unsigned long long)rd(0x040), (unsigned long long)rd(0x048),
+         rd(0x040) / 3000.0, rd(0x048) / 3000.0);
+  check("refreshes issued under load (REFCNT and model)",
+        rd(0x058) > 0 && M.refs - refs0 >= 2);
 
   printf("Test 4: corrupted burst is reported\n");
   M.mem[ddr4::line_key(157)][3] ^= 1ull << 40;

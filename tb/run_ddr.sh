@@ -7,7 +7,7 @@ rm -rf obj_dir_ddr
 # WIN_LOG2 12: the frequency window is 4096 core cycles (2^20 in hardware)
 verilator --cc --exe -Wall -Wno-fatal --top-module ddr_test -GWIN_LOG2=12 \
     --Mdir obj_dir_ddr \
-    -I../rtl ../rtl/ddr_test.sv ../rtl/ddr_axi.sv tb_ddr.cpp
+    -I../rtl ../rtl/ddr_test.sv ../rtl/ddr_axi.sv ../rtl/ddr4_ctrl.sv tb_ddr.cpp
 
 make -s -C obj_dir_ddr -f Vddr_test.mk
 

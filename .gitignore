@@ -26,6 +26,7 @@ tb/obj_dir_rx_fifo/
 tb/obj_dir_rx_fifo.build.log
 tb/obj_dir_msix/
 tb/obj_dir_ddr/
+tb/obj_dir_ctrl/
 tb/sim_server.new
 
 # NFS silly-rename leftovers

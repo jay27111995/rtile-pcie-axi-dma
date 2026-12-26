@@ -49,6 +49,7 @@ build_tests() {
         ../rtl/msix_table.sv \
         ../rtl/ddr_test.sv \
         ../rtl/ddr_axi.sv \
+        ../rtl/ddr4_ctrl.sv \
         ../rtl/top.sv \
         ../rtl/pcie_sniffer.sv \
         ../rtl/axi_sniffer.sv \
@@ -72,6 +73,7 @@ build_tests() {
         ../rtl/msix_table.sv \
         ../rtl/ddr_test.sv \
         ../rtl/ddr_axi.sv \
+        ../rtl/ddr4_ctrl.sv \
         ../rtl/top.sv \
         ../rtl/pcie_sniffer.sv \
         ../rtl/axi_sniffer.sv \
