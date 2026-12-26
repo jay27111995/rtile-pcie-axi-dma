@@ -23,22 +23,29 @@ are in [4.3 EMIF PHY and AFI](emif.md).
 
 ### 4.1.1.2 Block diagram
 
-```
- DMA local port (bit 33 = 1)        BAR0 0x9000 (64-bit)
-        │ AXI, DMA_DATA_W                │
- ┌──────▼─────────┐   core clock  ┌──────▼──────────────────┐
- │ ddr_axi        │               │ registers (p_*, q_*)     │
- │ AXI -> 64 B    │               └──────┬──────────────────┘
- │ lines, FIFOs   │      ──── clock crossing (500 / 333 MHz) ────
- └──────┬─────────┘               ┌──────▼──────────────────┐
-        │ line requests / data    │ job engine (pattern,     │
-        └──────────► request mux ◄┤ single bursts, checker)  │
-                         │        └─────────────────────────┘
-                 ┌───────▼────────┐    afi_clk
-                 │ ddr4_ctrl      │
-                 └───────┬────────┘
-                         │ AFI (quarter rate)
-                 EMIF hard PHY (emif_phy + emif_cal) ─► DDR4 8 GB
+```mermaid
+flowchart TB
+    DMA["DMA local port (bit 33 = 1)<br/>AXI, DMA_DATA_W"]
+    BAR["BAR0 0x9000<br/>64-bit"]
+    subgraph CORE[core clock, 500 MHz]
+        AXI["ddr_axi<br/>AXI to 64 B lines, FIFOs"]
+        REGS["registers<br/>p_*, q_*"]
+    end
+    subgraph AFI[afi_clk, 333 MHz]
+        JOB["job engine<br/>pattern, single bursts, checker"]
+        MUX[request mux]
+        CTRL[ddr4_ctrl]
+    end
+    PHY["EMIF hard PHY<br/>emif_phy + emif_cal"]
+    MEM[(DDR4 8 GB)]
+    DMA <--> AXI
+    BAR <--> REGS
+    AXI <-->|line requests / data| MUX
+    REGS <--> JOB
+    JOB <--> MUX
+    MUX <--> CTRL
+    CTRL <-->|"AFI, quarter rate"| PHY
+    PHY <--> MEM
 ```
 
 ### 4.1.1.3 Not supported

@@ -13,14 +13,25 @@ How the DDR4 block is built. External behavior is in the
 | `ddr_async_fifo` | `rtl/ddr_axi.sv` | both | dual-clock FIFO, gray pointers, register storage |
 | `ddr4_ctrl` | `rtl/ddr4_ctrl.sv` | afi | DDR4 command scheduler on the AFI |
 
-```
-core clock                      │ afi_clk (333 MHz)
-                                │
-BAR regs p_* ──────────────────►│ job engine ─► jr_* ─┐
-q_* results ◄───────────────────│ checker   ◄─────┐   │
-                                │                 │   ▼
-ddr_axi: AXI ─► request FIFO ──►│──► port_* ──► request mux ─► ddr4_ctrl ─► AFI
-         R  ◄── response FIFO ◄─│◄─────────────── rsp (in order) ◄─┘
+```mermaid
+flowchart LR
+    subgraph CORE[core clock, 500 MHz]
+        direction TB
+        REGS["BAR registers<br/>p_* in, q_* out"]
+        AXI["ddr_axi<br/>AXI to 64 B lines"]
+    end
+    subgraph AFI[afi_clk, 333 MHz]
+        direction TB
+        JOB["job engine<br/>requests jr_*, checker"]
+        MUX["request mux<br/>job first, then port"]
+        CTRL[ddr4_ctrl]
+    end
+    PHY[EMIF PHY]
+    REGS <-->|"p_* to j_*, results to q_*"| JOB
+    AXI <-->|"request FIFO, response FIFO"| MUX
+    JOB <-->|"requests, job read data"| MUX
+    MUX <-->|"requests, read data in order"| CTRL
+    CTRL <-->|AFI| PHY
 ```
 
 ## 4.2.2 `ddr_test`
@@ -39,11 +50,14 @@ ddr_axi: AXI ─► request FIFO ──►│──► port_* ──► request 
 
 ### 4.2.2.2 Job engine (afi_clk)
 
-```
-JS_IDLE ─new command && ready─► JS_START ─► JS_RUN ─► JS_DRAIN ─┐
-   ▲                                          ▲                  │
-   │                                          └─ CMD 3: read ────┤
-   └─────────────────────────────── done (q_done_t) ◄────────────┘
+```mermaid
+stateDiagram-v2
+    [*] --> JS_IDLE
+    JS_IDLE --> JS_START: new command and ready
+    JS_START --> JS_RUN
+    JS_RUN --> JS_DRAIN: all bursts requested
+    JS_DRAIN --> JS_RUN: CMD 3, read phase
+    JS_DRAIN --> JS_IDLE: done (q_done_t)
 ```
 
 | State | Action |

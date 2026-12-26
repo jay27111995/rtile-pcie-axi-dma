@@ -23,19 +23,38 @@ follows, with sources, are in [2.3 TLP Rules](tlp-rules.md).
 
 ### 2.1.1.2 Block diagram
 
-```
-            R-Tile IP (4 segments, RX readyLatency 27, TX readyLatency 3)
-               │ RX                                   ▲ TX
-         ┌─────▼──────┐                        ┌──────┴────────┐
-         │ rx_seg_fifo│                        │ tx_rl_adapter │
-         └─────┬──────┘                        └──────▲────────┘
-               │ one 256-bit segment beat              │ one 1024-bit beat
- ┌─────────────▼───────────────────────────────────────┴─────────────┐
- │ pcie_axi_bridge       RX decode ─► TX arbiter ◄─ rtile_crdt        │
- │   BAR path (slave)   host MRd buffer   host MWr buffer   MSI-X msg │
- └───────┬──────────────────────┬───────────────────────────▲────────┘
-   BAR AXI slave port     host AXI master port          msix_table
-   (64-bit, to top)       (DMA_DATA_W, from DMA)        (BAR 0x8000)
+```mermaid
+flowchart LR
+    RXIP["R-Tile RX<br/>4 segments<br/>readyLatency 27"]
+    RXF[rx_seg_fifo]
+    subgraph BR[pcie_axi_bridge]
+        DEC[RX decode]
+        BAR[BAR path]
+        MRD[host MRd buffer]
+        MWR[host MWr buffer]
+        CRD[rtile_crdt]
+        ARB[TX arbiter]
+    end
+    TXA[tx_rl_adapter]
+    TXIP["R-Tile TX<br/>4 segments<br/>readyLatency 3"]
+    TOP["BAR slaves in top<br/>DMA regs, RAM,<br/>sniffers, DDR4"]
+    DMA["dma_engine<br/>host port"]
+    MSIX["msix_table<br/>BAR 0x8000"]
+
+    RXIP --> RXF
+    RXF -->|"256-bit<br/>segment beat"| DEC
+    DEC -->|"BAR MRd / MWr"| BAR
+    DEC -->|CplD| MRD
+    BAR -->|CplD| ARB
+    MRD -->|MRd| ARB
+    MWR -->|MWr| ARB
+    CRD -->|credits| ARB
+    MSIX -->|message| ARB
+    ARB -->|"1024-bit<br/>beat"| TXA
+    TXA --> TXIP
+    BAR <-->|"BAR AXI<br/>64-bit"| TOP
+    DMA <-->|"AR / R"| MRD
+    DMA <-->|"AW / W / B"| MWR
 ```
 
 ### 2.1.1.3 Not supported

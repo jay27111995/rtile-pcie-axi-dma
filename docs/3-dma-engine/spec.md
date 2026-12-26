@@ -20,19 +20,23 @@ local memory on the FPGA (the 4 KB on-chip RAM or the 8 GB DDR4).
 
 ### 3.1.1.2 Block diagram
 
-```
-          BAR0 0x0000 (registers)
-                  │
- ┌────────────────┴─────────────────┐
- │ dma_engine                       │
- │   registers, start, completion   │
- │   ┌─────────┐     ┌─────────┐    │
- │   │ dma_h2c │     │ dma_c2h │    │
- │   └─────────┘     └─────────┘    │
- └──────┬───────────────────┬───────┘
-   host port            local port
-   (to the bridge,      (local RAM or DDR4,
-    MRd / MWr TLPs)      AXI bursts)
+```mermaid
+flowchart TB
+    REGS["BAR0 0x0000<br/>registers"]
+    subgraph E[dma_engine]
+        CTL[registers, start, completion]
+        H2C[dma_h2c]
+        C2H[dma_c2h]
+    end
+    BR["host port<br/>to the bridge: MRd / MWr TLPs"]
+    LOC["local port<br/>local RAM or DDR4: AXI bursts"]
+    REGS --> CTL
+    CTL --> H2C
+    CTL --> C2H
+    H2C <--> BR
+    C2H <--> BR
+    H2C <--> LOC
+    C2H <--> LOC
 ```
 
 ### 3.1.1.3 Not supported

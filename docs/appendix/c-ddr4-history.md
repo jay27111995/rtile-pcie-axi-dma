@@ -20,13 +20,19 @@ memory and the board's on-board DDR4, for transfers far larger than the
 
 ### C.1.1 Design plan
 
-```
-DMA local AXI (512-bit, 500 MHz)
-  ├── local 0x0_0000_0000-0x0_0000_0FFF → axi_ram (4 KB, unchanged)
-  └── DDR window                         → async FIFOs (500 -> 333 MHz)
-                                          → ddr4_ctrl (ours, 333 MHz)
-                                          → AFI → emif_fm PHY-only + emif_cal
-                                          → DDR4 comp0
+```mermaid
+flowchart LR
+    DMA["DMA local AXI<br/>512-bit, 500 MHz"]
+    RAM["axi_ram<br/>4 KB, unchanged"]
+    FIFO["async FIFOs<br/>500 -> 333 MHz"]
+    CTRL["ddr4_ctrl<br/>ours, 333 MHz"]
+    PHY["emif_fm PHY-only<br/>+ emif_cal"]
+    MEM[DDR4 comp0]
+    DMA -->|"local 0x0_0000_0000-0x0_0000_0FFF"| RAM
+    DMA -->|DDR window| FIFO
+    FIFO --> CTRL
+    CTRL -->|AFI| PHY
+    PHY --> MEM
 ```
 
 - **Clock crossing:** AXI to the controller as two async FIFOs (commands

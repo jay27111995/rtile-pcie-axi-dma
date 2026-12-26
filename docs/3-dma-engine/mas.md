@@ -101,14 +101,20 @@ beats_left <= span[32:3];          // ceil((offset + length) / 8)
 
 ### 3.2.4.1 State machine
 
-```
-IDLE ─go─► CALC_BURST ─► CALC_MIN ─► CALC_BEATS ─► RD_ADDR ─► RD_DATA
-                ▲                                               │
-                │ more chunks                                   ▼
-              WR_RESP ◄──────── WR_DATA ◄──────────────────── WR_ADDR
-                │ last chunk
-                ▼
-            DONE_STATE ─► IDLE
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> CALC_BURST: go
+    CALC_BURST --> CALC_MIN
+    CALC_MIN --> CALC_BEATS
+    CALC_BEATS --> RD_ADDR
+    RD_ADDR --> RD_DATA: host ar accepted
+    RD_DATA --> WR_ADDR: last R beat
+    WR_ADDR --> WR_DATA: local aw accepted
+    WR_DATA --> WR_RESP: last W beat
+    WR_RESP --> CALC_BURST: more chunks
+    WR_RESP --> DONE_STATE: last chunk
+    DONE_STATE --> IDLE
 ```
 
 | State | Action | Next |
@@ -180,14 +186,20 @@ different lanes, so each side has its own count.
 The mirror of H2C: the source is the local port, the destination the host
 port.
 
-```
-IDLE ─go─► CALC_BURST ─► CALC_MIN ─► CALC_BEATS ─► RD_ADDR ─► RD_DATA
-                ▲                                               │
-                │ more chunks                                   ▼
-              WR_RESP ◄──────── WR_DATA_BURST ◄─────────────── WR_ADDR
-                │ last chunk
-                ▼
-            DONE_STATE ─► IDLE
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> CALC_BURST: go
+    CALC_BURST --> CALC_MIN
+    CALC_MIN --> CALC_BEATS
+    CALC_BEATS --> RD_ADDR
+    RD_ADDR --> RD_DATA: local ar accepted
+    RD_DATA --> WR_ADDR: last R beat
+    WR_ADDR --> WR_DATA_BURST: host aw sent
+    WR_DATA_BURST --> WR_RESP: last W beat
+    WR_RESP --> CALC_BURST: more chunks
+    WR_RESP --> DONE_STATE: last chunk
+    DONE_STATE --> IDLE
 ```
 
 `CALC_*` are the same as in H2C (3.2.4.2) with the lane offsets swapped

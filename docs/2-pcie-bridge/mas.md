@@ -26,10 +26,13 @@ The R-Tile RX interface has 4 segments and readyLatency 27: it may present
 up to 4 TLPs per cycle and keeps presenting for 27 cycles after
 `rx_st_ready` drops, so the sink must accept everything.
 
-```
-in segs ─► [stage0 regs] ─► [pack into 4 lanes] ─► lane FIFOs (M20K)
-                                                      │ read in order
-core ◄── out_* (one segment when out_ready) ◄── [out reg] ◄─┘
+```mermaid
+flowchart LR
+    IN["RX segments st0..st3"] --> S0[stage0 regs]
+    S0 --> PK[pack into 4 lanes]
+    PK --> LF["lane FIFOs (M20K)"]
+    LF -->|read in order| OR[out reg]
+    OR -->|"one segment per cycle (out_ready)"| CORE[pcie_axi_bridge]
 ```
 
 - Every valid segment (`hvalid` or `dvalid`) is packed into the next free
@@ -51,12 +54,19 @@ BAR request only when idle: `rx_st_ready = (tx_state == TX_IDLE) &&
 
 The BAR path is part of the TX state machine (one BAR request at a time):
 
-```
-TX_IDLE ─MWr─► TX_BAR_WR_ADDR ─► TX_BAR_WR_RESP ─► TX_IDLE
-TX_IDLE ─MRd─► TX_BAR_RD_ADDR ─► TX_BAR_RD_DATA ─┬► TX_BAR_RD_ADDR (next QW)
-                     ▲                           └► TX_BAR_CPL ─► TX_SEND_CPL ─┐
-                     └────────────── more bytes ───────────────────────────────┤
-                                                              done ─► TX_IDLE ◄┘
+```mermaid
+stateDiagram-v2
+    [*] --> TX_IDLE
+    TX_IDLE --> TX_BAR_WR_ADDR: BAR MWr
+    TX_BAR_WR_ADDR --> TX_BAR_WR_RESP: AW and W accepted
+    TX_BAR_WR_RESP --> TX_IDLE: B
+    TX_IDLE --> TX_BAR_RD_ADDR: BAR MRd
+    TX_BAR_RD_ADDR --> TX_BAR_RD_DATA: AR accepted
+    TX_BAR_RD_DATA --> TX_BAR_RD_ADDR: next QW
+    TX_BAR_RD_DATA --> TX_BAR_CPL: end of 64 B block or of the request
+    TX_BAR_CPL --> TX_SEND_CPL: CPL credits
+    TX_SEND_CPL --> TX_BAR_RD_ADDR: more bytes
+    TX_SEND_CPL --> TX_IDLE: done
 ```
 
 | State | Action |
@@ -155,8 +165,10 @@ until `tx_st_ready`; a multi-beat MWr continues with the next 1024 bits of
 
 ## 2.2.7 `tx_rl_adapter`
 
-```
-core (valid/ready, RL 0) ─► [8-beat FIFO] ─► R-Tile (readyLatency 3)
+```mermaid
+flowchart LR
+    CORE["pcie_axi_bridge<br/>valid / ready"] -->|one 1024-bit beat| F["8-beat FIFO<br/>store and forward"]
+    F -->|"st0..st3, readyLatency 3"| IP[R-Tile TX]
 ```
 
 - Store and forward: a TLP starts on the link only when all its beats are
