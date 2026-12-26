@@ -2,6 +2,14 @@
 
 Performance measurements, analysis, and optimization roadmap for the PCIe-AXI bridge.
 
+![DMA 4 KB throughput per design version](perf/dma4k.svg)
+
+![DDR4 path: bring-up sequencer vs. controller](perf/ddr.svg)
+
+The charts are generated from [perf/throughput.csv](perf/throughput.csv)
+by [perf/plot.py](perf/plot.py) (sources: 9.4.8.2 and 9.4.11). When a
+number in those tables changes, update the CSV and run the script.
+
 ## 9.1 Current Configuration
 
 | Parameter | Value |
@@ -533,6 +541,8 @@ size / time at 512 B TLPs.
 | 1 KB | C2H | 2.09 / 1.44 / 1.38 | 1.72 / 1.06 / 0.97 | 1.72 / 1.01 / 0.93 | 742 / 1056 / 1101 |
 | 4 KB | C2H | 6.32 / 3.66 / 3.13 | 4.79 / 2.12 / 1.56 | 4.80 / 1.86 / 1.31 | 1309 / 2626 / **3127** (2.39x) |
 
+![DMA 4 KB throughput per design version](perf/dma4k.svg)
+
 4 KB, 512 B TLPs, poll / MSI-X: H2C 9.12 / 12.07 (64) -> 6.84 / 10.23
 (256) -> 6.79 / 10.08 us (512); C2H 3.12 / 6.59 -> 1.59 / 5.00 -> 1.43 /
 4.73 us.
@@ -587,6 +597,8 @@ transfers (sustained rate) and bidirectional traffic.
 | `ddr test` write / read + check, 1 MB - 8 GB | 753 / 565 MB/s | 19100 / 19150 MB/s (90 % of 21.3 GB/s) |
 | C2H from DDR4, 1 MB / 16 MB | 512 MB/s | 3135 / 3152 MB/s |
 | H2C to DDR4, 1 MB / 16 MB | 620 MB/s | 628 / 625 MB/s |
+
+![DDR4 path: bring-up sequencer vs. controller](perf/ddr.svg)
 
 - C2H from DDR4 now equals C2H from the local RAM (3127 MB/s for 4 KB on
   0x2E): the DDR4 is no longer the limit; the C2H path is (one 512 B MWr

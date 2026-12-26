@@ -125,3 +125,7 @@ sudo dmesg | grep -i aer                                      # none expected
   into the spec.
 - Update the register tables in the spec when a register changes, and the
   test counts in `README.md` when tests change.
+- Charts: `docs/perf/throughput.csv` -> `docs/perf/plot.py` -> SVG
+  (`module load python/3.11.5 python/3.11-addons-matplotlib-3.9.0`).
+  Update the CSV with the tables in chapter 9 and regenerate.
+- Diagrams: Mermaid only, no ASCII art (directory trees are fine).

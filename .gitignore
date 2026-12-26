@@ -38,3 +38,4 @@ tb/full_output.txt
 tb/obj_dir_burst/
 tb/obj_dir_dma_burst/
 tb/obj_rtile_model_test
+__pycache__/

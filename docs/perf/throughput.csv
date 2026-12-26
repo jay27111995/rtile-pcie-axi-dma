@@ -1,0 +1,25 @@
+# Throughput in MB/s (decimal), source tables in docs/9-performance.md.
+# chart dma4k: 4 KB DMA, write-back completion, 9.4.8.2 (2026-12-19, one
+#   method and day; 32 B / 128 B TLPs on the 64-bit build via burst_len 4 / 16,
+#   the TLP sizes of v3 / v4), MB/s = 4096 B / time.
+# chart ddr: DDR4 path, 1 MB DMA transfers and the 8 GB pattern test,
+#   0x37 (9.4.11, appendix C) and 0x3C (9.4.11).
+chart,group,label,build,direction,mbps
+dma4k,v3: 32 B TLPs,v3: 32 B TLPs,0x2F,H2C,52.7
+dma4k,v3: 32 B TLPs,v3: 32 B TLPs,0x2F,C2H,648
+dma4k,v4: 128 B TLPs,v4: 128 B TLPs,0x2F,H2C,180
+dma4k,v4: 128 B TLPs,v4: 128 B TLPs,0x2F,C2H,1119
+dma4k,v5: 512 B TLPs,v5: 512 B TLPs 64-bit,0x2F,H2C,449
+dma4k,v5: 512 B TLPs,v5: 512 B TLPs 64-bit,0x2F,C2H,1309
+dma4k,v5: 256-bit,v5: 256-bit datapath,0x30,H2C,601
+dma4k,v5: 256-bit,v5: 256-bit datapath,0x30,C2H,2626
+dma4k,v5: 512-bit,v5: 512-bit datapath,0x2E,H2C,611
+dma4k,v5: 512-bit,v5: 512-bit datapath,0x2E,C2H,3127
+ddr,Pattern write,Pattern test write 8 GB,0x37,sequencer,753
+ddr,Pattern write,Pattern test write 8 GB,0x3C,controller,19100
+ddr,Pattern read + check,Pattern test read + check 8 GB,0x37,sequencer,565
+ddr,Pattern read + check,Pattern test read + check 8 GB,0x3C,controller,19150
+ddr,C2H from DDR4,C2H 1 MB,0x37,sequencer,512
+ddr,C2H from DDR4,C2H 1 MB,0x3C,controller,3135
+ddr,H2C to DDR4,H2C 1 MB,0x37,sequencer,620
+ddr,H2C to DDR4,H2C 1 MB,0x3C,controller,628
