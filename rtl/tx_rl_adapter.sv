@@ -63,6 +63,7 @@ module tx_rl_adapter #(
   (* ramstyle = "logic" *) logic [4:0] flg[DEPTH];
   logic [AW-1:0] wptr, rptr;
   logic [AW:0] count;  // beats in the FIFO
+  logic not_full;  // count != DEPTH, kept in a register (timing)
   logic [AW:0] tlps;  // complete TLPs (eop written) not yet started
   logic in_tlp;  // a TLP is being presented (SOP sent, EOP not yet)
 
@@ -88,10 +89,15 @@ module tx_rl_adapter #(
   // A TLP is started only when it is completely buffered.
   wire send = (count != '0) && rdy_d[RL-2] && (in_tlp || (head_sop && tlps != '0));
 
-  assign core_ready = (count != (AW + 1)'(DEPTH));
+  assign core_ready = not_full;
+  wire [AW:0] count_n = count + (AW + 1)'(push) - (AW + 1)'(send);
 
+  // The free slot at wptr is written whenever there is one, whether or not
+  // a beat is pushed: the write enable is one register, not the count
+  // compare and the core's valid (timing: build 0x3D, count -> mem -0.010
+  // ns). Only push advances wptr, so an unpushed write is overwritten.
   always_ff @(posedge clk) begin
-    if (push) begin
+    if (not_full) begin
       mem[wptr] <= {core_sop && core_hvalid, core_eop, beat_nseg, core_data, core_hdr};
       flg[wptr] <= {core_sop && core_hvalid, core_eop, beat_nseg};
     end
@@ -102,6 +108,7 @@ module tx_rl_adapter #(
       wptr <= '0;
       rptr <= '0;
       count <= '0;
+      not_full <= 1'b1;
       tlps <= '0;
       in_tlp <= 1'b0;
       dw_left <= '0;
@@ -117,8 +124,9 @@ module tx_rl_adapter #(
         dw_left <= (beat_left > 10'd32) ? 8'(beat_left - 10'd32) : 8'd0;
       end
       if (send) rptr <= rptr + 1'b1;
-      count <= count + (AW + 1)'(push) - (AW + 1)'(send);
-      tlps  <= tlps + (AW + 1)'(push && core_eop) - (AW + 1)'(send && head_sop);
+      count <= count_n;
+      not_full <= count_n != (AW + 1)'(DEPTH);
+      tlps <= tlps + (AW + 1)'(push && core_eop) - (AW + 1)'(send && head_sop);
       if (send) in_tlp <= !head_eop;
 
       tx_hvalid <= send && head_sop;

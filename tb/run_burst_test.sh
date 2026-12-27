@@ -14,9 +14,9 @@ verilator --cc --exe --build \
     -I../rtl \
     ../rtl/rtile_pkg.sv \
     ../rtl/axi_ram.sv \
-    tb_axi_ram.cpp \
+    tb_axi_ram_burst.cpp \
     -CFLAGS "-std=c++17" \
     --Mdir obj_dir_burst \
-    -o tb_axi_ram
+    -o tb_axi_ram_burst
 
-./obj_dir_burst/tb_axi_ram
+./obj_dir_burst/tb_axi_ram_burst

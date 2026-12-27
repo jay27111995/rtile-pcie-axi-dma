@@ -80,7 +80,7 @@ AI agents: see [AGENTS.md](AGENTS.md).
 |---------------|-------------------|----------------------------------|
 | 0x0000-0x0FFF | DMA Engine        | Control, status, descriptors     |
 | 0x1000-0x1FFF | Local RAM         | 4KB buffer (host + DMA access)   |
-| 0x2000-0x3FFF | PCIe Sniffer      | 128-entry TLP trace              |
+| 0x2000-0x3FFF | PCIe Sniffer      | 124-entry TLP trace              |
 | 0x4000-0x5FFF | AXI Slave Sniffer | 128-entry BAR access trace       |
 | 0x6000-0x7FFF | AXI Master Sniffer| 256-entry DMA trace              |
 | 0x8000-0x8FFF | MSI-X             | Table (0x8000) + PBA (0x8800)    |
@@ -90,10 +90,11 @@ AI agents: see [AGENTS.md](AGENTS.md).
 
 | Test Suite | Result |
 |------------|--------|
-| Integration tests | 32/32 PASS (DMA width 64, 128, 256, 512, 1024) |
+| Integration tests | 34/34 checks PASS (32 tests, DMA width 64, 128, 256, 512, 1024) |
 | DDR4 test block and DMA port | 37/37 PASS |
 | DDR4 controller (random traffic, afi_wlat 1-3) | 10/10 PASS |
 | DMA burst tests | 13/13 PASS |
+| AXI RAM burst tests | 8/8 PASS |
 | Regression tests | 7/7 PASS |
 | MSI-X table unit tests | 9/9 PASS |
 

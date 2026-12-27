@@ -9,14 +9,17 @@ built is in the [micro-architecture](mas.md).
 
 | Sniffer | Module | BAR0 | Entries | Taps |
 |---------|--------|------|---------|------|
-| PCIe | `pcie_sniffer` | `0x2000-0x3FFF` | 128 x 64 B | RX TLPs out of `rx_seg_fifo` (header beats) and TX TLPs into `tx_rl_adapter` (first beat) |
+| PCIe | `pcie_sniffer` | `0x2000-0x3FFF` | 124 x 64 B | RX TLPs out of `rx_seg_fifo` (header beats) and TX TLPs into `tx_rl_adapter` (first beat) |
 | AXI slave | `axi_sniffer` | `0x4000-0x5FFF` | 128 x 32 B | the bridge's BAR AXI port (all BAR accesses) |
 | AXI master | `axi_sniffer` | `0x6000-0x7FFF` | 256 x 32 B | the DMA engine's host port (lowest 64-bit lane) |
 
 Common behavior:
 - Capture runs between `start` and `stop`; it stops by itself when the
-  buffer is full (`full`), no wrap-around. At most one entry per cycle
-  (spec of each sniffer below for which event wins).
+  buffer is full (`full`), no wrap-around.
+- Each event is recorded once, when its handshake completes (valid and
+  ready). Events of the same cycle are all recorded, in a fixed order,
+  through a 4-entry event queue; an event that still cannot be stored is
+  counted in `lost` (`0x030`), which stays 0 in this design.
 - `clear` empties the buffer and resets the shared timestamp to 0 (a clear
   on any sniffer clears it for all).
 - Reads of the trace are plain BAR reads of 64 bits; the sniffers add no
@@ -32,6 +35,7 @@ Common behavior:
 | `0x018` | - | PCIe: RX TLPs seen; AXI: AW transactions seen |
 | `0x020` | - | PCIe: TX TLPs seen; AXI: AR transactions seen |
 | `0x028` | - | current timestamp |
+| `0x030` | - | lost events: not stored while running and not full (queue full, or more than 2 in one cycle on the AXI sniffers); cleared by `clear` |
 
 ## 5.1.3 PCIe sniffer
 
@@ -52,10 +56,14 @@ Common behavior:
 | 6 | `{31'b0, timestamp[31:0], dir}`, dir 0 = RX, 1 = TX |
 | 7 | flags (sop, eop, valids, ready, bar) |
 
-Limits: one entry per cycle; when an RX and a TX TLP start in the same
-cycle, the TX one is not recorded. With 128 entries the trace ends at
-`0x100 + 128 x 64 = 0x2100`, past the 8 KB window: entries 124-127 are
-not readable.
+QW7 flags (bit 0 up): `rx_sop`, `rx_eop`, `rx_hvalid`, `rx_dvalid`,
+`rx_bar[2:0]`, `rx_ready`, `tx_sop`, `tx_eop`, `tx_hvalid`, `tx_dvalid`,
+`tx_ready`, as seen in the capture cycle.
+
+One entry per TLP: RX when its header beat is taken from `rx_seg_fifo`,
+TX when its first beat is taken by `tx_rl_adapter`. RX and TX of the same
+cycle are both recorded, RX first. The 124 entries fill the window
+exactly (`0x100 + 124 x 64 = 0x2000`).
 
 ## 5.1.4 AXI sniffers
 
@@ -77,8 +85,9 @@ not readable.
 `rlast`. On the master sniffer the data is the lowest 64-bit lane of the
 `DMA_DATA_W` beat and `len` counts beats of that width.
 
-One event per cycle, priority AW > W > B > AR > R; lower-priority
-handshakes in the same cycle are not recorded.
+Events of one cycle are recorded in the order AW, W, B, AR, R. A W beat
+in the same cycle as its AW (the bridge drives both together on BAR
+writes) belongs to that AW: address = AW address, beat 0.
 
 ## 5.1.5 Timestamp
 

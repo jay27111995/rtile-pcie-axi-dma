@@ -41,7 +41,7 @@ R-Tile dev kit (DK-DEV-AGI027-RA, part `AGIB027R29A1E1VB`). Start with
 
 ```bash
 cd tb
-./run.sh                                   # integration, 32 tests, DMA_W=512
+./run.sh                                   # integration, 32 tests (34 checks), DMA_W=512
 for w in 64 128 256 1024; do DMA_W=$w ./run.sh; done
 ./run_ddr.sh                               # ddr_test + ddr_axi + ddr4_ctrl, 37 checks
 ./run_ctrl.sh                              # ddr4_ctrl random traffic, afi_wlat 1/2/3

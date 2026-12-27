@@ -78,3 +78,10 @@ reset-free RAM read address (0x2E). All fixes keep the function:
 | **0x3C** | **0.000 / +0.155 ns** | **met on all clocks**, no 16746 warnings; hardware-verified |
 
 Details: [C. DDR4 Bring-up History](c-ddr4-history.md).
+
+## A.4 Sniffer fixes (builds 0x3D-)
+
+| Build | Setup (core / afi_clk) | Result and fix |
+|-------|------------------------|----------------|
+| 0x3D | -0.036 / +0.192 ns | sniffer fixes (event queues, handshake capture, PCIe depth 124). 43 endpoints: DMA H2C local write data -> local RAM M20K (-0.036, unchanged logic), PCIe sniffer `full` -> event queue data enables (-0.013, new), `tx_rl_adapter` count -> FIFO memory enables (-0.010, unchanged logic) -> RAM write port registered in `axi_ram`; sniffer queue enables from registers only (room before the pop); TX adapter `not_full` register, free slot written every cycle |
+| **0x3E** | **0.000 / +0.212 ns** | **met on all clocks**, no 16746 warnings. Hardware: existing checks pass (DMA 32 / 32 byte-exact cases, MSI-X, DDR4 8 GB 19100 / 19150 MB/s, DMA to DDR, no AER); sniffer traces exact (every BAR write AW / W / B, the 8 B C2H AW / W / B, each TLP once, `lost` 0); `bw_test` 1 M back-to-back BAR writes and reads without a hang |

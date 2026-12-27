@@ -2,7 +2,7 @@
 // dump_debug.cpp - Debug tool for PCIe-AXI Bridge with 3 Sniffers
 //
 // Memory Map (expanded 2024-12-12):
-//   PCIe Sniffer (0x2000-0x3FFF): 128 entries x 64 bytes
+//   PCIe Sniffer (0x2000-0x3FFF): 124 entries x 64 bytes
 //   AXI Slave Sniffer (0x4000-0x5FFF): 128 entries x 32 bytes
 //   AXI Master Sniffer (0x6000-0x7FFF): 256 entries x 32 bytes
 //
@@ -31,7 +31,7 @@
 //   0x028: timestamp
 //   0x040-0x07F: last RX TLP (hdr + data)
 //   0x080-0x0BF: last TX TLP (hdr + data)
-//   0x100+: trace entries (128 entries x 64 bytes = 8 QWs each)
+//   0x100+: trace entries (124 entries x 64 bytes = 8 QWs each)
 //=============================================================================
 #define PCIE_BASE 0x2000
 #define PCIE_STATUS (PCIE_BASE + 0x000)
@@ -43,7 +43,7 @@
 #define PCIE_LAST_RX (PCIE_BASE + 0x040)
 #define PCIE_LAST_TX (PCIE_BASE + 0x080)
 #define PCIE_TRACE (PCIE_BASE + 0x100)
-#define PCIE_DEPTH 128
+#define PCIE_DEPTH 124     // 0x100 + 124 x 64 B fills the 8 KB window
 #define PCIE_ENTRY_SIZE 64 // bytes per entry (8 QWs)
 
 //=============================================================================
@@ -54,6 +54,7 @@
 //   0x018: aw_count
 //   0x020: ar_count
 //   0x028: timestamp
+//   0x030: lost events (not stored while running and not full)
 //   0x040+: trace entries (128 entries x 32 bytes = 4 QWs each)
 //=============================================================================
 #define AXI_SLV_BASE 0x4000
@@ -290,6 +291,7 @@ void axi_dump_status(pcie::Bar &bar, uint32_t base, const char *name) {
   uint64_t entry_count = bar.read64(base + 0x010);
   uint64_t aw_count = bar.read64(base + 0x018);
   uint64_t ar_count = bar.read64(base + 0x020);
+  uint64_t lost = bar.read64(base + 0x030);
 
   printf("=== %s Sniffer Status ===\n", name);
   printf("  running:       %lu\n", status & 1);
@@ -298,6 +300,8 @@ void axi_dump_status(pcie::Bar &bar, uint32_t base, const char *name) {
   printf("  entry_count:   %lu\n", entry_count);
   printf("  aw_count:      %lu\n", aw_count);
   printf("  ar_count:      %lu\n", ar_count);
+  printf("  lost events:   %lu%s\n", lost,
+         lost ? " (more than 2 per cycle or queue full)" : "");
 }
 
 void axi_clear(pcie::Bar &bar, uint32_t base) { bar.write64(base, CTRL_CLEAR); }
@@ -763,8 +767,8 @@ void dump_merged_trace(pcie::Bar &bar, int count) {
 
   // Collect AXI Master entries
   uint64_t axi_mst_count = bar.read64(AXI_MST_BASE + 0x010);
-  for (int i = 0; i < (int)axi_mst_count && i < AXI_SLV_DEPTH; i++) {
-    uint64_t base = AXI_MST_BASE + 0x040 + i * AXI_SLV_ENTRY_SIZE;
+  for (int i = 0; i < (int)axi_mst_count && i < AXI_MST_DEPTH; i++) {
+    uint64_t base = AXI_MST_BASE + 0x040 + i * AXI_MST_ENTRY_SIZE;
     uint64_t qw0 = bar.read64(base);
     uint64_t qw1 = bar.read64(base + 8);
     uint64_t qw2 = bar.read64(base + 16);

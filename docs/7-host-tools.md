@@ -117,13 +117,24 @@ sudo ./dma_test 0000:b1:00.0 irq 4096 100  # MSI-X completion, 100 runs
 
 ## 7.5 bw_test - Bandwidth Measurement
 
-Measures sustained read/write bandwidth.
+DMA bandwidth to and from the 4 KB local RAM, BAR MMIO rate and data
+checks, on hardware or against `sim_server`.
 
 ```bash
-sudo ./bw_test 0000:b1:00.0 all
+sudo ./bw_test 0000:b1:00.0 all           # bar, verify 4 KB, h2c, c2h, latency
+sudo ./bw_test 0000:b1:00.0 bar 100000    # back-to-back BAR writes, reads, read-back
+sudo ./bw_test 0000:b1:00.0 verify 4096   # H2C and C2H data check
+sudo ./bw_test 0000:b1:00.0 h2c 4096 1000
+./bw_test sim all
 ```
 
-**Note:** Currently has issues with rapid BAR accesses causing hangs ([8.6](8-build-and-bringup.md#86-known-issues)).
+Times are host wall clock from the start write to the done bit, polled
+with BAR reads (about 0.7 us each), so they are higher than the
+write-back numbers of `dma_test compare` (0x3E, 4 KB x 1000, NUMA-pinned:
+H2C 478 MB/s, C2H 1571 MB/s). It was disabled after rapid BAR accesses
+hung the link on an early build (before the lossless RX FIFO and the RX
+credit fix); on 0x3E it runs 1,000,000 back-to-back BAR writes and reads
+without a hang ([8.6](8-build-and-bringup.md#86-known-issues)).
 
 ## 7.6 VFIO Setup (Hardware)
 
@@ -214,5 +225,5 @@ host/
     ├── dump_debug.cpp    # Debug/trace tool
     ├── dma_test.cpp      # DMA test (polled, MSI-X, traces)
     ├── main.cpp          # test_bridge: basic register test
-    └── bw_test.cpp       # Bandwidth test (disabled)
+    └── bw_test.cpp       # Bandwidth and BAR MMIO test
 ```

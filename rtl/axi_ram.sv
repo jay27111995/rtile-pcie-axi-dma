@@ -74,15 +74,33 @@ module axi_ram
   logic      [          7:0] wr_beats_left;
 
   //=========================================================================
-  // RAM write port: same cycle as the W handshake (no extra latency).
-  // Kept in its own un-reset always_ff so it maps cleanly onto the M20K.
+  // RAM write port: the W beat is registered first and written to the M20K
+  // one cycle later (timing: the DMA write data comes from far away; build
+  // 0x3D failed setup by 0.036 ns on that route). B is raised with the last
+  // beat and seen a cycle later, when the write has landed, so a read
+  // issued after B sees the data. Un-reset always_ff blocks so they map
+  // cleanly onto the M20K.
   //=========================================================================
   wire                       wr_en = (wr_state == WR_DATA) && s_axi_wvalid && s_axi_wready;
+  logic                      wr_en_r;
+  logic      [ADDR_BITS-1:0] wr_addr_r;
+  logic      [   DATA_W-1:0] wr_data_r;
+  logic      [ DATA_W/8-1:0] wr_strb_r;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) wr_en_r <= 1'b0;
+    else wr_en_r <= wr_en;
+  end
+  always_ff @(posedge clk) begin
+    wr_addr_r <= wr_addr;
+    wr_data_r <= s_axi_wdata;
+    wr_strb_r <= s_axi_wstrb;
+  end
 
   always_ff @(posedge clk) begin
-    if (wr_en) begin
+    if (wr_en_r) begin
       for (int i = 0; i < DATA_W / 8; i++) begin
-        if (s_axi_wstrb[i]) mem[wr_addr][i*8+:8] <= s_axi_wdata[i*8+:8];
+        if (wr_strb_r[i]) mem[wr_addr_r][i*8+:8] <= wr_data_r[i*8+:8];
       end
     end
   end

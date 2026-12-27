@@ -446,6 +446,38 @@ void dma_start(uint64_t host, uint64_t local, uint32_t len, uint32_t ctrl) {
   send_mwr(0x0000, ctrl);
 }
 
+// One AXI sniffer trace entry (4 QWs) at BAR offset base + 0x40 + 32 n
+struct SnfEntry {
+  uint32_t addr;
+  uint8_t len, phase, strb_resp;
+  bool read, last;
+  uint64_t data;
+  uint32_t ts;
+};
+static SnfEntry snf_entry(uint32_t base, int n) {
+  uint64_t q[4] = {};
+  for (int i = 0; i < 4; i++) {
+    send_mrd(base + 0x40 + 32 * n + 8 * i, 0xA0 + i);
+    wait_cpld_any(0xA0 + i, &q[i]);
+  }
+  SnfEntry e;
+  e.addr = (uint32_t)q[0];
+  e.len = (q[0] >> 32) & 0xFF;
+  e.data = q[1];
+  e.ts = (q[2] >> 16) & 0xFFFFFFFF;
+  e.strb_resp = q[3] & 0xFF;
+  e.phase = (q[3] >> 8) & 3;
+  e.read = (q[3] >> 10) & 1;
+  e.last = (q[3] >> 11) & 1;
+  return e;
+}
+static uint64_t bar_rd(uint32_t addr) {
+  uint64_t v = ~0ull;
+  send_mrd(addr, 0xAF);
+  wait_cpld_any(0xAF, &v);
+  return v;
+}
+
 int main(int argc, char **argv) {
   Verilated::commandArgs(argc, argv);
   dut = new Vtop;
@@ -856,6 +888,26 @@ int main(int argc, char **argv) {
     printf("  [X] FAIL (no status response)\n");
     fail++;
   }
+  {
+    // Fill the trace: 80 BAR reads = 160 TLPs (MRd + CplD) > 124 entries.
+    // It stops full at 124, and the last entry (0x100 + 123 x 64) is a
+    // real TLP inside the 8 KB window
+    for (int i = 0; i < 80; i++)
+      bar_rd(0x1000);
+    uint64_t st = bar_rd(0x2000), n = bar_rd(0x2010);
+    uint64_t q6 = bar_rd(0x2000 + 0x100 + 123 * 64 + 48);
+    bool ok = n == 124 && ((st >> 1) & 1) && ((q6 >> 1) & 0xFFFFFFFF) != 0;
+    printf("    After 160 TLPs: entries %lu, full %lu, entry 123 timestamp "
+           "%lu: %s\n",
+           n, (st >> 1) & 1, (q6 >> 1) & 0xFFFFFFFF, ok ? "ok" : "WRONG");
+    if (ok) {
+      printf("  [OK] PASS (124 entries, last one readable)\n");
+      pass++;
+    } else {
+      printf("  [X] FAIL (PCIe sniffer depth)\n");
+      fail++;
+    }
+  }
   send_mwr(0x2000, 0x2); // Stop
   for (int i = 0; i < 10; i++)
     tick();
@@ -886,29 +938,52 @@ int main(int argc, char **argv) {
     goto test13;
   }
 
-  // Do a RAM write - this should be captured
+  // A RAM write (W one cycle after AW) and a DMA register write (AW and W
+  // in the same cycle): both must appear as AW, W with data, B
   send_mwr(0x1000, 0xABCD1234);
   for (int i = 0; i < 10; i++)
     tick();
+  send_mwr(0x0010, 0x12345678); // DMA host_addr (test 13 rewrites it)
+  for (int i = 0; i < 10; i++)
+    tick();
 
-  // Stop and check entry count
+  // Stop and check the trace
   send_mwr(0x4000, 0x2); // Stop
   for (int i = 0; i < 10; i++)
     tick();
 
-  send_mrd(0x4010, 0x82); // Read entry_count
-  if (wait_cpld_any(0x82, &status_data)) {
-    printf("    Entry count: %lu\n", status_data);
-    if (status_data > 0) {
+  {
+    uint64_t n = bar_rd(0x4010), lost = bar_rd(0x4030);
+    printf("    Entry count: %lu, lost: %lu\n", n, lost);
+    auto find_write = [&](uint32_t addr, uint64_t data) {
+      for (uint64_t i = 0; i + 2 < n && i < 128; i++) {
+        SnfEntry a = snf_entry(0x4000, i);
+        if (a.read || a.phase != 0 || a.addr != addr)
+          continue;
+        SnfEntry w = snf_entry(0x4000, i + 1), b = snf_entry(0x4000, i + 2);
+        return !w.read && w.phase == 1 && w.addr == addr &&
+               (uint32_t)w.data == (uint32_t)data && w.strb_resp == 0xFF &&
+               w.last && !b.read && b.phase == 2 && b.strb_resp == 0 &&
+               w.ts >= a.ts && b.ts > w.ts;
+      }
+      return false;
+    };
+    SnfEntry e0 = snf_entry(0x4000, 0);
+    bool ram_ok = find_write(0x1000, 0xABCD1234);
+    bool reg_ok = find_write(0x0010, 0x12345678);
+    // Entry 0 is a real event (the start write's B or a later one), not
+    // an empty slot: timestamp after the clear
+    bool e0_ok = e0.ts != 0;
+    printf("    RAM write AW/W/B %s, DMA reg write AW/W/B %s, entry 0 %s\n",
+           ram_ok ? "ok" : "MISSING", reg_ok ? "ok" : "MISSING",
+           e0_ok ? "ok" : "EMPTY");
+    if (n > 0 && lost == 0 && ram_ok && reg_ok && e0_ok) {
       printf("  [OK] PASS\n");
       pass++;
     } else {
-      printf("  [X] FAIL (no entries captured)\n");
+      printf("  [X] FAIL\n");
       fail++;
     }
-  } else {
-    printf("  [X] FAIL (no entry_count response)\n");
-    fail++;
   }
 
 test13:
@@ -966,6 +1041,29 @@ test13:
   send_mrd(0x6018, 0x85); // Read aw_count
   if (wait_cpld_any(0x85, &status_data)) {
     printf("    AW count: %lu\n", status_data);
+  }
+
+  {
+    // 8 B C2H on the host port: exactly AW, W (lane 0 = the RAM data,
+    // strobe 0xFF, last), B, and nothing lost
+    uint64_t n = bar_rd(0x6010), lost = bar_rd(0x6030);
+    SnfEntry a = snf_entry(0x6000, 0), w = snf_entry(0x6000, 1),
+             b = snf_entry(0x6000, 2);
+    bool ok = n == 3 && lost == 0 && !a.read && a.phase == 0 &&
+              a.addr == 0x200000 && a.len == 0 && !w.read && w.phase == 1 &&
+              (uint32_t)w.data == 0xD0AD0AD0 && w.strb_resp == 0xFF && w.last &&
+              !b.read && b.phase == 2 && b.ts > w.ts && w.ts >= a.ts;
+    printf("    Master trace: %lu entries, lost %lu, AW 0x%x / W 0x%lx strb "
+           "0x%02x last %d / B phase %d: %s\n",
+           n, lost, a.addr, w.data, w.strb_resp, w.last, b.phase,
+           ok ? "AW, W, B" : "WRONG");
+    if (ok) {
+      printf("  [OK] PASS (exact AW / W / B)\n");
+      pass++;
+    } else {
+      printf("  [X] FAIL (master trace)\n");
+      fail++;
+    }
   }
 
   send_mrd(0x6010, 0x84); // Read entry_count

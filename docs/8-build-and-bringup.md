@@ -155,15 +155,9 @@ FPGA is on node 1; [9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)
 
 ### 8.6.1 Open
 
-- [ ] **bw_test PCIe hang**: rapid BAR accesses cause a link freeze;
-      likely flow control in `pcie_axi_bridge.sv`
-- [ ] **AXI sniffer in tight loops**: does not capture reliably during
-      rapid operations (works in `test_rw`, fails in the `latency` loop)
-- [ ] **`run_burst_test.sh` does not build**: `tb_axi_ram.cpp` writes a
-      VCD but the script has no `--trace`; with `--trace` 10 of 11 tests
-      fail (stale against `axi_ram.sv`)
-- [ ] **PCIe sniffer entries 124-127** lie past the 8 KB BAR window
-      ([5.1.3.2](5-debug/spec.md#5132-trace-entry-64-b))
+- [ ] **`run_axi_ram.sh` / `tb_axi_ram.cpp`**: stale (VCD without
+      `--trace`; 10 of 11 tests fail against `axi_ram.sv`); superseded by
+      `run_burst_test.sh` (`tb_axi_ram_burst.cpp`, 8/8)
 - [ ] **64 B AVX-512 BAR read** not retried on hardware since the RCB fix
       (v4); misaligned DMA refusal verified in simulation only
 
@@ -181,6 +175,16 @@ FPGA is on node 1; [9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)
 - [x] MSI-X (v3), completion write-back (v3), 512 B TLPs and TX credits
       (v5), configurable datapath width (v5), BAR CplD RCB split (v4)
 - [x] DMA to / from DDR4 (0x37), DDR4 controller (0x3C)
+- [x] Sniffers (0x3D): AXI sniffers record same-cycle events (the W of
+      every BAR write was lost) and write entry n at RAM address n (entry 0
+      was empty, the last event unreadable); PCIe sniffer records a TLP once
+      on its handshake (a held TLP filled the trace) and has 124 entries,
+      all inside the 8 KB window; `lost` counter at `0x030`
+- [x] `run_burst_test.sh` builds and runs `tb_axi_ram_burst.cpp` (8/8)
+- [x] `bw_test` re-enabled (0x3E): 1,000,000 back-to-back BAR writes and
+      reads (0.32 / 0.66 us each), read-back exact, link stays at 16 GT/s,
+      no AER. The early hang predates the lossless RX FIFO (0x18) and the
+      RX credit fix (0x19)
 
 ## 8.7 Development workflow
 

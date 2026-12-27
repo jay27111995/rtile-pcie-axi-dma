@@ -322,6 +322,7 @@ All at 500 MHz; the build numbers are in
 | Banked, source-aligned buffer (3.2.6.2) instead of per-entry lane muxes | routing congestion at 512 bits (0x2A) |
 | `brow` without reset | the async clear reached every block RAM port (0x2D recovery) |
 | Wide data registers (W / R beats, buffers) without reset | the core reset reached thousands of wide registers (0x23 recovery) |
+| Local RAM write port registered in `axi_ram` (B still after the write lands) | DMA H2C write data -> RAM M20K, 0x3D -0.036 ns |
 
 Cost: 3 cycles of planning per chunk (6 ns per 512 B), small next to the
 host read latency (about 800 ns) or the local copy.

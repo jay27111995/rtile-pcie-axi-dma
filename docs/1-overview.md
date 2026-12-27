@@ -102,7 +102,7 @@ BAR0 is 4 MB; `top` decodes address bits [15:12], so the map repeats every
 |---------|--------|---------|
 | `0x0000-0x0FFF` | DMA engine | registers ([3.1.4](3-dma-engine/spec.md#314-register-map)) |
 | `0x1000-0x1FFF` | Local RAM | 4 KB, one QW per BAR access |
-| `0x2000-0x3FFF` | PCIe sniffer | registers and 128-entry TLP trace ([5.1](5-debug/spec.md)) |
+| `0x2000-0x3FFF` | PCIe sniffer | registers and 124-entry TLP trace ([5.1](5-debug/spec.md)) |
 | `0x4000-0x5FFF` | AXI slave sniffer | 128-entry BAR access trace |
 | `0x6000-0x7FFF` | AXI master sniffer | 256-entry DMA host-port trace |
 | `0x8000-0x8FFF` | MSI-X | table at `0x8000` (4 x 16 B), PBA at `0x8800` ([2.1.6](2-pcie-bridge/spec.md#216-msi-x)) |

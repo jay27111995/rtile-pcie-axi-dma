@@ -12,7 +12,10 @@
 //   0x018: aw_count        - AW transactions seen
 //   0x020: ar_count        - AR transactions seen
 //   0x028: timestamp       - current global timestamp
-//   0x030-0x03F: reserved
+//   0x030: lost_count      - events not stored while running and not full
+//                            (more than 2 in one cycle, or the 4-entry
+//                            event queue full)
+//   0x038: reserved
 //   0x040-0x7FF: trace entries (64 entries x 32 bytes each)
 //
 // Trace entry format (256 bits = 4 QWs = 32 bytes):
@@ -134,30 +137,146 @@ module axi_sniffer #(
   endfunction
 
   //=========================================================================
-  // AXI Transaction Detection
+  // Snoop stage: handshakes and fields registered first (timing: the
+  // capture logic starts from local flops)
   //=========================================================================
-  wire          aw_handshake = axi_awvalid && axi_awready;
-  wire          w_handshake = axi_wvalid && axi_wready;
-  wire          b_handshake = axi_bvalid && axi_bready;
-  wire          ar_handshake = axi_arvalid && axi_arready;
-  wire          r_handshake = axi_rvalid && axi_rready;
+  logic sn_aw, sn_w, sn_b, sn_ar, sn_r;
+  logic [31:0] sn_awaddr, sn_araddr, sn_ts;
+  logic [7:0] sn_awlen, sn_arlen, sn_wstrb;
+  logic [63:0] sn_wdata, sn_rdata;
+  logic [1:0] sn_bresp, sn_rresp;
+  logic sn_wlast, sn_rlast;
 
-  wire          capture_ok = running && !full;
-
-  //=========================================================================
-  // Write entry to RAM - single 256-bit write per cycle
-  //=========================================================================
-  logic         ram_wr_en;
-  logic [255:0] ram_wr_data;
-
-  always_ff @(posedge clk) begin
-    if (ram_wr_en) begin
-      trace_ram[write_ptr] <= ram_wr_data;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      sn_aw <= 1'b0;
+      sn_w  <= 1'b0;
+      sn_b  <= 1'b0;
+      sn_ar <= 1'b0;
+      sn_r  <= 1'b0;
+    end else begin
+      sn_aw <= axi_awvalid && axi_awready;
+      sn_w  <= axi_wvalid && axi_wready;
+      sn_b  <= axi_bvalid && axi_bready;
+      sn_ar <= axi_arvalid && axi_arready;
+      sn_r  <= axi_rvalid && axi_rready;
     end
+  end
+  always_ff @(posedge clk) begin
+    sn_awaddr <= axi_awaddr;
+    sn_awlen  <= axi_awlen;
+    sn_wdata  <= axi_wdata;
+    sn_wstrb  <= axi_wstrb;
+    sn_wlast  <= axi_wlast;
+    sn_bresp  <= axi_bresp;
+    sn_araddr <= axi_araddr;
+    sn_arlen  <= axi_arlen;
+    sn_rdata  <= axi_rdata;
+    sn_rresp  <= axi_rresp;
+    sn_rlast  <= axi_rlast;
+    sn_ts     <= global_timestamp;
+  end
+
+  wire capture_ok = running && !full;
+
+  //=========================================================================
+  // Events of one cycle: AW, W, B, AR, R in this order. A W in the same
+  // cycle as its AW (the bridge drives both together) belongs to that AW.
+  //=========================================================================
+  wire [31:0] w_base = sn_aw ? sn_awaddr : pending_awaddr;
+  wire [7:0] w_len = sn_aw ? sn_awlen : pending_awlen;
+  wire [15:0] w_beat = sn_aw ? 16'd0 : wr_beat_num;
+  wire [31:0] r_base = sn_ar ? sn_araddr : pending_araddr;
+  wire [7:0] r_len = sn_ar ? sn_arlen : pending_arlen;
+  wire [15:0] r_beat = sn_ar ? 16'd0 : rd_beat_num;
+
+  logic [255:0] ev[5];
+  wire [4:0] ev_v = {sn_r, sn_ar, sn_b, sn_w, sn_aw};
+  always_comb begin
+    ev[0] = build_entry(sn_awaddr, sn_awlen, 64'b0, sn_ts, 16'b0, 1'b0, 1'b0, 2'd0, 8'b0);
+    ev[1] = build_entry(
+      w_base + {21'b0, w_beat[7:0], 3'b0},
+      w_len,
+      sn_wdata,
+      sn_ts,
+      w_beat,
+      sn_wlast,
+      1'b0,
+      2'd1,
+      sn_wstrb
+    );
+    ev[2] = build_entry(32'b0, 8'b0, 64'b0, sn_ts, 16'b0, 1'b0, 1'b0, 2'd2, {6'b0, sn_bresp});
+    ev[3] = build_entry(sn_araddr, sn_arlen, 64'b0, sn_ts, 16'b0, 1'b0, 1'b1, 2'd0, 8'b0);
+    ev[4] = build_entry(
+      r_base + {21'b0, r_beat[7:0], 3'b0},
+      r_len,
+      sn_rdata,
+      sn_ts,
+      r_beat,
+      sn_rlast,
+      1'b1,
+      2'd1,
+      {
+        6'b0, sn_rresp
+      }
+    );
+  end
+
+  // First and second event of the cycle (at most two are stored per cycle;
+  // AW + W is the only overlap in this design, more are counted as lost)
+  logic [2:0] e0, e1;
+  logic [2:0] ev_n;
+  always_comb begin
+    e0   = 3'd0;
+    e1   = 3'd0;
+    ev_n = 3'd0;
+    for (int k = 4; k >= 0; k--) begin
+      if (ev_v[k]) begin
+        e1 = e0;
+        e0 = 3'(k);
+      end
+    end
+    for (int k = 0; k < 5; k++) ev_n = ev_n + 3'(ev_v[k]);
   end
 
   //=========================================================================
-  // Capture logic - builds entry and triggers single RAM write
+  // Event queue (4 entries, registers): up to 2 in per cycle, 1 out per
+  // cycle into the trace RAM
+  //=========================================================================
+  localparam int QD = 4;
+  logic [255:0] q[QD];
+  logic [1:0] q_wp, q_rp;
+  logic [2:0] q_cnt;
+  logic [31:0] lost_count;
+
+  wire [2:0] want = capture_ok ? ((ev_n > 3'd2) ? 3'd2 : ev_n) : 3'd0;
+  // No pop once the trace is full (the pointer would wrap onto entry 0)
+  wire q_pop = q_cnt != 0 && !full;
+  // Room before this cycle's pop (one entry conservative), so the slot
+  // write enables depend only on registers (as in pcie_sniffer). A slot
+  // written without a push is free and is overwritten later.
+  wire [2:0] room = 3'(QD) - q_cnt;
+  wire [2:0] push = (want > room) ? room : want;
+  wire [2:0] drop = capture_ok ? (ev_n - push) : 3'd0;
+
+  always_ff @(posedge clk) begin
+    if (ev_n != 0 && q_cnt < 3'(QD)) q[q_wp] <= ev[e0];
+    if (ev_n >= 3'd2 && q_cnt < 3'(QD - 1)) q[q_wp+2'd1] <= ev[e1];
+  end
+
+  // RAM write: address and data registered together
+  logic [PTR_W-1:0] ram_wr_addr;
+  logic             ram_wr_en;
+  logic [    255:0] ram_wr_data;
+
+  always_ff @(posedge clk) begin
+    if (ram_wr_en) trace_ram[ram_wr_addr] <= ram_wr_data;
+    ram_wr_data <= q[q_rp];
+    ram_wr_addr <= write_ptr;
+  end
+
+  //=========================================================================
+  // Capture state
   //=========================================================================
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -167,6 +286,7 @@ module axi_sniffer #(
       entry_count <= 0;
       aw_count <= 0;
       ar_count <= 0;
+      lost_count <= 0;
       pending_awaddr <= 0;
       pending_awlen <= 0;
       pending_awvalid <= 0;
@@ -176,137 +296,51 @@ module axi_sniffer #(
       wr_beat_num <= 0;
       rd_beat_num <= 0;
       ram_wr_en <= 0;
-      ram_wr_data <= 0;
+      q_wp <= 0;
+      q_rp <= 0;
+      q_cnt <= 0;
     end else begin
-      ram_wr_en <= 0;  // Default: no write
-
-      //=================================================================
-      // Write Channel Tracking (priority: AW > W > B)
-      //=================================================================
-      if (aw_handshake) begin
-        pending_awaddr <= axi_awaddr;
-        pending_awlen <= axi_awlen;
+      // Burst tracking (independent of capture)
+      if (sn_aw) begin
+        pending_awaddr <= sn_awaddr;
+        pending_awlen <= sn_awlen;
         pending_awvalid <= 1;
         aw_count <= aw_count + 1;
         wr_beat_num <= 0;
-
-        if (capture_ok) begin
-          ram_wr_en <= 1;
-          ram_wr_data <= build_entry(
-              axi_awaddr,
-              axi_awlen,
-              64'b0,
-              global_timestamp,
-              16'b0,
-              1'b0,
-              1'b0,
-              2'd0,
-              8'b0  // ch=0(W), phase=0(addr)
-          );
-          write_ptr <= write_ptr + 1;
-          if (entry_count < DEPTH) entry_count <= entry_count + 1;
-          if (write_ptr == PTR_W'(DEPTH - 1)) full <= 1;
-        end
-      end else if (w_handshake) begin
-        wr_beat_num <= wr_beat_num + 1;
-        if (axi_wlast) begin
+      end
+      if (sn_w) begin
+        wr_beat_num <= w_beat + 16'd1;
+        if (sn_wlast) begin
           pending_awvalid <= 0;
           wr_beat_num <= 0;
         end
-
-        if (capture_ok) begin
-          logic [31:0] wr_addr;
-          wr_addr = pending_awaddr + {21'b0, wr_beat_num[7:0], 3'b0};
-          ram_wr_en <= 1;
-          ram_wr_data <= build_entry(
-              wr_addr,
-              pending_awlen,
-              axi_wdata,
-              global_timestamp,
-              wr_beat_num,
-              axi_wlast,
-              1'b0,
-              2'd1,
-              axi_wstrb  // ch=0(W), phase=1(data)
-          );
-          write_ptr <= write_ptr + 1;
-          if (entry_count < DEPTH) entry_count <= entry_count + 1;
-          if (write_ptr == PTR_W'(DEPTH - 1)) full <= 1;
-        end
-      end else if (b_handshake && capture_ok) begin
-        ram_wr_en <= 1;
-        ram_wr_data <= build_entry(
-            32'b0,
-            8'b0,
-            64'b0,
-            global_timestamp,
-            16'b0,
-            1'b0,
-            1'b0,
-            2'd2,
-            {
-              6'b0, axi_bresp
-            }  // ch=0(W), phase=2(resp)
-        );
-        write_ptr <= write_ptr + 1;
-        if (entry_count < DEPTH) entry_count <= entry_count + 1;
-        if (write_ptr == PTR_W'(DEPTH - 1)) full <= 1;
-      end else if (ar_handshake) begin
-        //=================================================================
-        // Read Channel Tracking (priority: AR > R)
-        //=================================================================
-        pending_araddr <= axi_araddr;
-        pending_arlen <= axi_arlen;
+      end
+      if (sn_ar) begin
+        pending_araddr <= sn_araddr;
+        pending_arlen <= sn_arlen;
         pending_arvalid <= 1;
         ar_count <= ar_count + 1;
         rd_beat_num <= 0;
-
-        if (capture_ok) begin
-          ram_wr_en <= 1;
-          ram_wr_data <= build_entry(
-              axi_araddr,
-              axi_arlen,
-              64'b0,
-              global_timestamp,
-              16'b0,
-              1'b0,
-              1'b1,
-              2'd0,
-              8'b0  // ch=1(R), phase=0(addr)
-          );
-          write_ptr <= write_ptr + 1;
-          if (entry_count < DEPTH) entry_count <= entry_count + 1;
-          if (write_ptr == PTR_W'(DEPTH - 1)) full <= 1;
-        end
-      end else if (r_handshake) begin
-        rd_beat_num <= rd_beat_num + 1;
-        if (axi_rlast) begin
+      end
+      if (sn_r) begin
+        rd_beat_num <= r_beat + 16'd1;
+        if (sn_rlast) begin
           pending_arvalid <= 0;
           rd_beat_num <= 0;
         end
-
-        if (capture_ok) begin
-          logic [31:0] rd_addr;
-          rd_addr = pending_araddr + {21'b0, rd_beat_num[7:0], 3'b0};
-          ram_wr_en <= 1;
-          ram_wr_data <= build_entry(
-              rd_addr,
-              pending_arlen,
-              axi_rdata,
-              global_timestamp,
-              rd_beat_num,
-              axi_rlast,
-              1'b1,
-              2'd1,
-              {
-                6'b0, axi_rresp
-              }  // ch=1(R), phase=1(data)
-          );
-          write_ptr <= write_ptr + 1;
-          if (entry_count < DEPTH) entry_count <= entry_count + 1;
-          if (write_ptr == PTR_W'(DEPTH - 1)) full <= 1;
-        end
       end
+
+      // Queue: pop one entry into the RAM, push this cycle's events
+      ram_wr_en <= q_pop;
+      if (q_pop) begin
+        q_rp <= q_rp + 2'd1;
+        write_ptr <= write_ptr + 1;
+        if (entry_count < DEPTH) entry_count <= entry_count + 1;
+        if (write_ptr == PTR_W'(DEPTH - 1)) full <= 1;
+      end
+      q_wp  <= q_wp + 2'(push);
+      q_cnt <= full ? 3'd0 : q_cnt + push - 3'(q_pop);
+      if (drop != 0) lost_count <= lost_count + 32'(drop);
 
       //=================================================================
       // Control writes
@@ -322,6 +356,10 @@ module axi_sniffer #(
           ar_count <= 0;
           wr_beat_num <= 0;
           rd_beat_num <= 0;
+          lost_count <= 0;
+          q_wp <= 0;
+          q_rp <= 0;
+          q_cnt <= 0;
         end
       end
     end
@@ -395,6 +433,7 @@ module axi_sniffer #(
               3'd3: status_data_r <= {32'b0, aw_count};
               3'd4: status_data_r <= {32'b0, ar_count};
               3'd5: status_data_r <= {32'b0, global_timestamp};
+              3'd6: status_data_r <= {32'b0, lost_count};
               default: status_data_r <= 64'b0;
             endcase
           end else begin

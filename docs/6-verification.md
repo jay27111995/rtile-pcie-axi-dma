@@ -37,7 +37,7 @@ verilator --lint-only -Wall --top-module top -GDMA_DATA_W=512 -I../rtl ../rtl/*.
 | `run_rx_fifo.sh` | `rx_seg_fifo`: worst-case readyLatency source, single- and multi-segment TLPs | 6 |
 | `run_rtile_model.sh` | `tb/rtile_model.h` itself (g++ only, see below) | 44 |
 | `run_dma_burst_test.sh` | `dma_engine` with simulated host and local memory, burst lengths 1 / 4 / 8 / 16 | 13 |
-| `run_burst_test.sh` | `axi_ram` bursts | does not build (stale, [8.6](8-build-and-bringup.md#86-known-issues)) |
+| `run_burst_test.sh` | `axi_ram` bursts of 1-32 beats (`tb_axi_ram_burst.cpp`) | 8 |
 
 R-Tile model unit test, details:
 
@@ -72,7 +72,7 @@ cd tb
 DMA_W=64 ./run.sh        # 64, 128, 256, 512, 1024
 ```
 
-Runs 32 tests (`DMA_W=64|128|256|512|1024 ./run.sh`, default 512, sets the
+Runs 32 tests (34 checks: 11 and 13 have two) (`DMA_W=64|128|256|512|1024 ./run.sh`, default 512, sets the
 DMA datapath width, see [3.3](3-dma-engine/datapath-width.md)):
 1. RAM write/read
 2. RAM multiple addresses
@@ -252,7 +252,7 @@ Feature to test. Details per block in the MAS chapters (2.2.11, 3.2.9,
 | DDR4 controller and timing | `run_ctrl.sh`, mutations | - | - | `ddr test` 8 GB |
 | DDR4 registers, pattern test, port | `run_ddr.sh` | - | - | `ddr status / rw / sweep` |
 | DMA to / from DDR4 | `run_ddr.sh` 9, 10 | 32 | - | `dma_test ddr` |
-| Not covered | misaligned refusal and the 64 B AVX-512 BAR read on hardware; `axi_ram` unit test (stale) | | | |
+| Not covered | misaligned refusal and the 64 B AVX-512 BAR read on hardware; `run_axi_ram.sh` / `tb_axi_ram.cpp` (stale, superseded by `run_burst_test.sh`) | | | |
 
 ## 6.7 Directory structure
 

@@ -4,7 +4,7 @@
 // Memory map (BAR0):
 //   0x0000-0x0FFF: DMA engine registers
 //   0x1000-0x1FFF: Local RAM (4KB)
-//   0x2000-0x3FFF: PCIe Sniffer (128-entry TLP trace)
+//   0x2000-0x3FFF: PCIe Sniffer (124-entry TLP trace)
 //   0x4000-0x5FFF: AXI Slave Sniffer (128-entry, BAR access)
 //   0x6000-0x7FFF: AXI Master Sniffer (256-entry, DMA to host)
 //   0x8000-0x8FFF: MSI-X Table (0x8000) + PBA (0x8800)
@@ -348,7 +348,7 @@ module top
   // Address Decode
   // 0x0000-0x0FFF: DMA Engine
   // 0x1000-0x1FFF: Local RAM
-  // 0x2000-0x3FFF: PCIe Sniffer (8KB, 128 entries)
+  // 0x2000-0x3FFF: PCIe Sniffer (8KB, 124 entries)
   // 0x4000-0x5FFF: AXI Slave Sniffer (8KB, 128 entries)
   // 0x6000-0x7FFF: AXI Master Sniffer (8KB, 256 entries)
   // 0x8000-0x8FFF: MSI-X Table + PBA (own 4KB page, as the spec recommends)
@@ -385,7 +385,7 @@ module top
   assign clear_timestamp = pcie_clear || axi_slv_clear || axi_mst_clear;
 
   pcie_sniffer #(
-      .DEPTH(128)
+      .DEPTH(124)  // 0x100 + 124 x 64 B = 8 KB, the whole window
   ) u_pcie_sniffer (
       .clk,
       .rst_n(rst_n_pcie_snf),

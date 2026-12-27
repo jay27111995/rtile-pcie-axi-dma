@@ -176,6 +176,10 @@ flowchart LR
   EOP only when readyLatency forbids a beat (UG-20316 4.3.1.4.1 allows
   that).
 - A beat is presented in cycle k only if `tx_st_ready` was high in k - 3.
+- `core_ready` is a register (`not_full`, updated with the count); the
+  free slot at the write pointer is written every cycle there is one, so
+  the 1157-bit write enable is one flop (build 0x3D: count -> FIFO memory
+  failed by 0.010 ns).
 - Segment mapping: header, SOP and `hvalid` on st0 of the first beat;
   `dvalid` per segment and EOP on the segment holding the last DW, from
   the header's Length. Every TLP starts on st0.
@@ -215,6 +219,7 @@ ready).
 | Read buffer in host-lane order, CplD write stage with per-bank select computed a cycle ahead | 0x2A routing congestion at 512 bits |
 | CplD stage data / pointer / mask loaded every cycle, only `cplw_valid` qualified | 0x28 -0.071 ns |
 | Wide data registers without reset | 0x23 recovery -0.072 ns |
+| TX adapter `not_full` register, free slot written every cycle | 0x3D -0.010 ns |
 
 Full history: [A. Build History](../appendix/a-build-history.md).
 
