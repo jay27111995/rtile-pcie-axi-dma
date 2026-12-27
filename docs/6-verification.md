@@ -252,7 +252,7 @@ Feature to test. Details per block in the MAS chapters (2.2.11, 3.2.9,
 | DDR4 controller and timing | `run_ctrl.sh`, mutations | - | - | `ddr test` 8 GB |
 | DDR4 registers, pattern test, port | `run_ddr.sh` | - | - | `ddr status / rw / sweep` |
 | DMA to / from DDR4 | `run_ddr.sh` 9, 10 | 32 | - | `dma_test ddr` |
-| Not covered | misaligned refusal and the 64 B AVX-512 BAR read on hardware; `run_axi_ram.sh` / `tb_axi_ram.cpp` (stale, superseded by `run_burst_test.sh`) | | | |
+| Not covered | misaligned refusal and the 64 B AVX-512 BAR read on hardware | | | |
 
 ## 6.7 Directory structure
 

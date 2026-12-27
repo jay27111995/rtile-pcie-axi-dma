@@ -1,5 +1,5 @@
 //-----------------------------------------------------------------------------
-// tb_axi_ram.cpp - Testbench for AXI4 RAM with burst support
+// tb_axi_ram_burst.cpp - Testbench for AXI4 RAM with burst support
 //-----------------------------------------------------------------------------
 #include "Vaxi_ram.h"
 #include "verilated.h"

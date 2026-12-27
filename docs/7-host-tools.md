@@ -97,7 +97,7 @@ sudo ./dma_test <device> <command> [size] [iterations]
 | `compare`             | Same transfer with poll done bit / MSI-X / write-back, both directions, min/avg/max |
 | `latency`             | Host memory read latency from the PCIe sniffer    |
 | `regs`                | DMA register access only                          |
-| `ddr [size] [iters]` | Round trip host A -> DDR4 -> host B through the DMA engine (local `0x2_0000_0000 + DMA_TEST_DDR`), byte-exact with sentinels, MB/s per direction |
+| `ddr [size] [iters]` | Round trip host A -> DDR4 -> host B through the DMA engine (local `0x2_0000_0000 + DMA_TEST_DDR`), byte-exact with sentinels, MB/s per direction; sizes up to 4 GB - 1 (buffers at IOVA `0x2_0000_0000` and `0x4_0000_0000`, pinned) |
 
 The `*_irq` commands time from the start write to the MSI-X arriving at the
 tool (busy-polled eventfd), report min/avg/max over the iterations, and check
@@ -155,7 +155,7 @@ echo 0000:b1:00.0 | sudo tee /sys/bus/pci/drivers/vfio-pci/bind
 | Variable | Effect |
 |----------|--------|
 | `PCIE_IOMMU=auto\|iommufd\|container` | IOMMU backend (hardware) |
-| `DMA_TEST_DDR=N` | `dma_test ddr`: byte offset in the 8 GB DDR4 (default 0) |
+| `DMA_TEST_DDR=N` | `dma_test ddr`: byte offset in the 8 GB DDR4 (default 0); offset + size beyond 8 GB is refused. Host and DDR start must have the same byte offset in 8 B (`DMA_TEST_OFFSET` adds to both), else the engine refuses the start |
 | `DMA_TEST_OFFSET=N` | `dma_test h2c/c2h`: start N bytes into the buffer and the RAM (same offset on both sides, as the engine requires) |
 | `DMA_TEST_BURST_LEN=N` | `dma_test`: DMA `burst_len` (max 8 B beats per TLP, 1-64, default 64 = 512 B). `4` gives the 32 B TLPs of v3 (up to 0x1C), `16` the 128 B TLPs of v4 (0x1D) |
 | `DMA_TEST_ALIGN64=1` | `dma_test`: set `ctrl.align64` (first TLP ends on a 64 B boundary) |

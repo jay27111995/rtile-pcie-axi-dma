@@ -155,9 +155,6 @@ FPGA is on node 1; [9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)
 
 ### 8.6.1 Open
 
-- [ ] **`run_axi_ram.sh` / `tb_axi_ram.cpp`**: stale (VCD without
-      `--trace`; 10 of 11 tests fail against `axi_ram.sv`); superseded by
-      `run_burst_test.sh` (`tb_axi_ram_burst.cpp`, 8/8)
 - [ ] **64 B AVX-512 BAR read** not retried on hardware since the RCB fix
       (v4); misaligned DMA refusal verified in simulation only
 
@@ -174,13 +171,15 @@ FPGA is on node 1; [9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)
 
 - [x] MSI-X (v3), completion write-back (v3), 512 B TLPs and TX credits
       (v5), configurable datapath width (v5), BAR CplD RCB split (v4)
-- [x] DMA to / from DDR4 (0x37), DDR4 controller (0x3C)
+- [x] DMA to / from DDR4 (0x37), DDR4 controller (0x3C); single
+      transfers up to 4 GB - 1 byte-exact on 0x3E
 - [x] Sniffers (0x3D): AXI sniffers record same-cycle events (the W of
       every BAR write was lost) and write entry n at RAM address n (entry 0
       was empty, the last event unreadable); PCIe sniffer records a TLP once
       on its handshake (a held TLP filled the trace) and has 124 entries,
       all inside the 8 KB window; `lost` counter at `0x030`
-- [x] `run_burst_test.sh` builds and runs `tb_axi_ram_burst.cpp` (8/8)
+- [x] `run_burst_test.sh` builds and runs `tb_axi_ram_burst.cpp` (8/8);
+      the stale `run_axi_ram.sh` / `tb_axi_ram.cpp` removed
 - [x] `bw_test` re-enabled (0x3E): 1,000,000 back-to-back BAR writes and
       reads (0.32 / 0.66 us each), read-back exact, link stays at 16 GT/s,
       no AER. The early hang predates the lossless RX FIFO (0x18) and the

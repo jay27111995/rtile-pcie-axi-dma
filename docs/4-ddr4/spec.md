@@ -130,7 +130,7 @@ Status inputs (`pll_locked`, `local_reset_done`, `local_cal_success` /
 | `0x040` | `WRCYC` | RO | afi cycles of the write phase |
 | `0x048` | `RDCYC` | RO | afi cycles of the read phase |
 | `0x050` | `AFIFREQ` | RO | afi_clk cycles per 2^`WIN_LOG2` core cycles |
-| `0x058` | `REFCNT` | RO | refreshes since calibration |
+| `0x058` | `REFCNT` | RO | refreshes since calibration (32 bits: wraps every 8.9 hours at one per 7.5 us) |
 | `0x060` | `PORTWR` | RO | 64 B lines written for the DMA port |
 | `0x068` | `PORTRD` | RO | 64 B lines read for the DMA port |
 | `0x100` | `WBUF` | RW | 8 QWs written by `CMD` 1 |
@@ -189,6 +189,7 @@ Build 0x3C, afi_clk 334.1 MHz (MB/s, NUMA-pinned host tool):
 | Pattern test write / read + check, 1 MB - 8 GB | 19100 / 19150 (90 % of 21.3 GB/s) |
 | C2H from DDR4, 1 MB / 16 MB | 3135 / 3152 (equal to C2H from the local RAM) |
 | H2C to DDR4, 1 MB / 16 MB | 628 / 625 (limited by one host read outstanding) |
+| Single transfers of 256 MB - 4 GB - 1 (0x3E) | H2C 655-658, C2H 3139, byte-exact, also ending at the top of the 8 GB |
 
 A row miss costs tRP + tRCD (about 27 ns) because requests are served in
 order; sequential traffic misses once per 32 KB.

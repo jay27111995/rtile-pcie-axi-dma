@@ -12,7 +12,8 @@ The engine copies bytes between host memory (through the PCIe bridge) and
 local memory on the FPGA (the 4 KB on-chip RAM or the 8 GB DDR4).
 
 - Two directions: **H2C** (host to card) and **C2H** (card to host)
-- Byte-exact lengths, 1 byte up to 2^32 - 1 bytes (local RAM: up to 4 KB)
+- Byte-exact lengths, 1 byte up to 2^32 - 1 bytes (local RAM: up to 4 KB);
+  4 GB - 1 to and from DDR4 hardware-verified (0x3E)
 - Transfers split into chunks of up to 512 bytes, one PCIe request each,
   never crossing a 4 KB host address boundary
 - Completion by polling, MSI-X interrupt, or a record written to host memory

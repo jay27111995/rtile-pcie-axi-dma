@@ -600,6 +600,22 @@ transfers (sustained rate) and bidirectional traffic.
 
 ![DDR4 path: bring-up sequencer vs. controller](perf/ddr.svg)
 
+Large transfers (0x3E, 2026-12-27, one round trip each, byte-exact with
+sentinels, NUMA-pinned; the transfer limit is the 32-bit `length`, 4 GB -
+1 byte):
+
+| Size | Host / DDR offset | H2C | C2H | Result |
+|------|-------------------|-----|-----|--------|
+| 256 MB | 0 / 0 | 0.408 s, 658 MB/s | 0.086 s, 3139 MB/s | PASS |
+| 1 GB | 0 / 0 | 1.636 s, 656 MB/s | 0.342 s, 3139 MB/s | PASS |
+| 1 GB | 3 / 3 | 1.636 s, 656 MB/s | 0.342 s, 3139 MB/s | PASS |
+| 4 GB - 1 | 0 / 0 | 6.553 s, 655 MB/s | 1.368 s, 3139 MB/s | PASS |
+| 4 GB - 1 | 1 / `0x1_0000_0001` (ends at the top of the 8 GB) | 6.551 s, 656 MB/s | 1.368 s, 3139 MB/s | PASS |
+
+The rates do not drop with size: H2C stays at the one-read-outstanding
+limit, C2H at the local-RAM C2H rate. Link at 16 GT/s and no AER after
+the runs; the 8 GB pattern test still passes.
+
 - C2H from DDR4 now equals C2H from the local RAM (3127 MB/s for 4 KB on
   0x2E): the DDR4 is no longer the limit; the C2H path is (one 512 B MWr
   per chunk, chunk after chunk).

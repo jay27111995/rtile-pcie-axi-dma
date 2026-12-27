@@ -716,9 +716,15 @@ static int test_ddr(pcie::Device &dev, uint32_t size, int iters) {
   uint32_t off = test_offset();
   const char *e = getenv("DMA_TEST_DDR");
   uint64_t ddr = e ? strtoull(e, nullptr, 0) : 0;
+  if (ddr + off + (uint64_t)size > (8ULL << 30)) {
+    printf("  [X] FAIL: DDR 0x%lx + %u bytes exceeds the 8 GB window\n",
+           (unsigned long)(ddr + off), size);
+    return 1;
+  }
+  // Buffers up to 4 GB + offset + sentinel each: IOVAs 8 GB apart
   size_t bsz = ((size_t)off + size + 64 + 4095) & ~(size_t)4095;
   auto a = dev.allocDma(bsz, 0x200000000ULL);
-  auto b = dev.allocDma(bsz, 0x300000000ULL);
+  auto b = dev.allocDma(bsz, 0x400000000ULL);
   bool hw = a->data() != nullptr;
   uint8_t *pa = (uint8_t *)a->data(), *pb = (uint8_t *)b->data();
   printf("=== DDR4 DMA round trip: %u bytes, host +%u, DDR 0x%lx (local 0x%lx) "
