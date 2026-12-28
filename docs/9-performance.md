@@ -17,7 +17,7 @@ number in those tables changes, update the CSV and run the script.
 | PCIe Generation | Gen5 x16 endpoint (R-Tile); the link trains at Gen4 x16 (host Ice Lake root port, max 16 GT/s) |
 | Link Speed | 16 GT/s per lane x16 (Gen4): ~31.5 GB/s per direction after 128b/130b encoding, before TLP overhead (Gen5 would be 32 GT/s, ~63 GB/s) |
 | Clock Frequency | 500 MHz (2 ns/cycle) |
-| AXI Data Width | DMA datapath `DMA_DATA_W`, default 512-bit (64 / 256 / 512 hardware-verified, [3.3](3-dma-engine/datapath-width.md)); BAR access 64-bit |
+| AXI Data Width | DMA datapath `DMA_DATA_W`, default 512-bit (64 / 256 / 512 hardware-verified, [3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)); BAR access 64-bit |
 | Max Payload Size | 512 bytes (128 DW), DMA `burst_len` 64 (v5; 128 B in v4, 32 B up to v3) |
 | Max Read Request Size | 512 bytes (128 DW) (v5; 128 B in v4, 32 B up to v3) |
 | Outstanding Transactions | 1 |
@@ -31,7 +31,7 @@ otherwise.
 |---|---|
 | FPGA | Intel Agilex 7, R-Tile PCIe hard IP, core clock 500 MHz |
 | Host CPU | Intel Xeon Gold 6336Y @ 2.40 GHz, 4 TB RAM |
-| Root port | Ice Lake PCIe root port (0000:b0:02.0), endpoint 0000:b1:00.0 |
+| Root port | Ice Lake PCIe root port, Gen4 x16 |
 | OS / access | Linux, vfio-pci (IOMMU enabled) |
 | Link | `LnkCap 32GT/s x16`, `LnkSta 16GT/s (downgraded) x16`: trains at Gen4, not Gen5 |
 | Root complex limits | MaxPayload 512 B, MaxReadReq 512 B, RCB 64 B (the design uses up to 32 B TLPs to v3, 128 B from v4) |
@@ -371,7 +371,7 @@ socket's L3) was not measured directly.
 
 DMA TLPs of 1 B to 128 B with byte-exact lengths (design notes in
 [2.3 TLP Rules](2-pcie-bridge/tlp-rules.md)). Timing: setup +0.012 ns, hold
-+0.007 ns. Measured 2026-12-18, `numactl --physcpubind=24 --membind=1`,
++0.007 ns. Measured 2026-12-18, tool pinned to one CPU of the endpoint's NUMA node,
 iommufd backend, every transfer data-checked.
 
 #### 9.4.6.1 Hardware checks
@@ -443,7 +443,7 @@ of 32. It stays off by default.
 DMA TLPs up to 512 B (the R-Tile and host MPS), multi-beat TX, TX credits
 checked ([design notes](appendix/b-design-history.md#b2-512-b-tlps-and-tx-credits-v5-build-0x21)).
 Timing: setup 0.000 ns (met, no margin), hold +0.012 ns. Measured
-2026-12-18, `numactl --physcpubind=24 --membind=1`, iommufd backend,
+2026-12-18, tool pinned to one CPU of the endpoint's NUMA node, iommufd backend,
 every transfer data-checked.
 
 #### 9.4.7.1 Hardware checks
@@ -497,10 +497,10 @@ C2H 9.62 / 7.42 / 6.26 us.
 
 ### 9.4.8 Design v5, configurable DMA width (Builds 0x2F / 0x30 / 0x2E)
 
-DMA datapath width as a parameter ([design](3-dma-engine/datapath-width.md)), the same RTL
+DMA datapath width as a parameter ([3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width), [3.2.6](3-dma-engine/mas.md#326-datapath)), the same RTL
 built at three widths: 0x2F 64-bit, 0x30 256-bit, 0x2E 512-bit, all
 meeting timing at 500 MHz ([timing](appendix/a-build-history.md#a2-dma-datapath-width-builds-0x22-0x30)).
-Measured 2026-12-19, `numactl --physcpubind=24 --membind=1`, CPU 24 at the
+Measured 2026-12-19, tool pinned to one CPU of the endpoint's NUMA node, that CPU at the
 `performance` governor (2.4 GHz) during the runs, iommufd backend, every
 transfer data-checked; same method as the Design v5 table
 (`dma_test compare <size> 1000`, `burst_len` 4 / 16 / 64, 3 rounds; rounds
@@ -624,6 +624,46 @@ the runs; the 8 GB pattern test still passes.
   afi cycles); the controller needs 1.11 / 1.13 afi cycles per line for
   the pattern test ([4.2](4-ddr4/mas.md)).
 
+### 9.4.12 Host reads in flight (Builds 0x41 / 0x42 / 0x47 / 0x4D)
+
+In-order read-ahead (`MAX_RD`, [3.1.2.3](3-dma-engine/spec.md#3123-max_rd-host-reads-in-flight)):
+0x41 keeps one host read in flight (as before), 0x42 eight, 0x47 sixteen,
+0x4D thirty-two. All 512-bit, 512 B TLPs (0x47 has the timing fixes of
+0x43-0x46; 0x4D also the `rx_seg_fifo` fix of 0x4A-0x4C).
+`dma_test <dev> ddr <size> <iters>` (host A -> DDR4 -> host B,
+byte-exact, polled), NUMA-pinned (`numactl -N $NODE -m $NODE`), Gen4 x16,
+2026-12-28.
+
+| Size, iterations | H2C, 8 reads (0x42) | H2C, 16 reads (0x47) | H2C, 32 reads (0x4D) | C2H (0x4D) |
+|------------------|---------------------|----------------------|----------------------|------------|
+| 4 KB, 10 | 4.0 us, 1033 MB/s | 3.9 us, 1055 MB/s | 3.5 us, 1182 MB/s | 2.6 us, 1558 MB/s |
+| 64 KB, 10 | 17.6 us, 3716 MB/s | 14.5 us, 4518 MB/s | 12.5 us, 5228 MB/s | 22.3 us, 2939 MB/s |
+| 1 MB, 10 | 264 us, 3973 MB/s | 149 us, 7018 MB/s | 109 us, 9651 MB/s | 335 us, 3131 MB/s |
+| 16 MB, 10 | 4.41 ms, 3801 MB/s | 2.40 ms, 6993 MB/s | 1.67 ms, 10062 MB/s | 5.32 ms, 3153 MB/s |
+| 256 MB, 3 | 69.9 ms, 3840 MB/s | 41.9 ms, 6403 MB/s | 26.7 ms, 10049 MB/s | 85.2 ms, 3149 MB/s |
+| 4 GB - 1, 1 | 1.029 s, 4173 MB/s | 0.592 s, 7257 MB/s | 0.425 s, 10105 MB/s | 1.368 s, 3139 MB/s |
+
+One read in flight (0x41), 16 MB x 10: H2C 26.6 ms, 630 MB/s; C2H 5.32
+ms, 3153 MB/s (as 0x3C / 0x3E). C2H is the same on all builds. 0x4D also
+passes 4 GB - 1 at host offset 1 to the top of the 8 GB (10105 MB/s).
+
+![H2C and C2H to DDR4, 16 MB: 1, 8, 16 and 32 host reads in flight](perf/maxrd.svg)
+
+- H2C grows with the reads in flight: 630 -> 3801 -> 6993 -> 10062 MB/s
+  at 16 MB (1 / 8 / 16 / 32 reads), 16x in all. Up to 16 reads, bytes in
+  flight / host read latency set the rate (16 x 512 B in about 1.2 us).
+- At 32 reads the rate grows 1.44x, not 2x: the DMA engine has one chunk
+  buffer (each chunk's local write follows its R beats), which is the
+  next limit (9.7.2). The RX path now drains one segment per cycle (16
+  GB/s); up to 0x4A it drained one every 2 cycles (8 GB/s), close to the
+  16-read rate.
+- 32 reads lost completions until 0x4D: the RX FIFO overflowed (appendix
+  A.5, builds 0x49-0x4A). 0x4D: 50 / 50 runs of 16 KB - 16 MB pass,
+  overflow flag 0.
+- Checks on all builds: `dump_debug test`, `dma_test all` / `irq`,
+  `credits` (CAPS 1 / 8 / 16 / 32), DDR4 `rw` / `sweep` / 8 GB pattern
+  (19100 / 19150 MB/s), H2C byte offsets 1 / 3 / 5 / 7, no AER.
+
 ## 9.5 Simulation Benchmarks
 
 Verilator, 500 MHz, from `tb/run_tests.sh bench` (`test_benchmark.cpp`):
@@ -669,15 +709,19 @@ matters less than the round-trip count while one read is outstanding).
 | 256B | 32 | 92.7% | ~1.5x |
 
 ### 9.7.2 Phase 2: Multiple Outstanding (Medium)
-Issue multiple MRd requests before waiting for completions. **Next**: H2C
-(to the local RAM and to DDR4) is limited to about 0.63 GB/s by one host
-read outstanding.
+Issue multiple MRd requests before waiting for completions. **In-order
+version done** (`MAX_RD`, builds 0x41 / 0x42 / 0x47 / 0x4D, 9.4.12): 32
+reads in flight lift H2C to DDR4 from 630 to 10062 MB/s (16 MB). Next:
+more than one chunk buffer in the engine (streaming R beats into local
+writes), the same pipelining for C2H; out-of-order return with AXI IDs
+adds little on top.
 
-**Expected gain:** 2-4x throughput by hiding memory latency
+**Expected gain:** 2-4x throughput by hiding memory latency (measured:
+16x with 32 reads)
 
 ### 9.7.3 Phase 3: Wider Datapath (Hard)
 Use native 512-bit AVST interface instead of 64-bit AXI. **Done in v5**
-(configurable `DMA_DATA_W`, 512 bits at 500 MHz, [3.3](3-dma-engine/datapath-width.md)).
+(configurable `DMA_DATA_W`, 512 bits at 500 MHz, [3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)).
 
 **Expected gain:** Up to 8x by matching R-Tile native width
 
@@ -692,36 +736,40 @@ with its setup slack and the fix that followed.
 ## 9.9 Test Commands
 
 ```bash
+# NODE: the endpoint's NUMA node, CPU: one CPU of that node
+NODE=$(cat /sys/bus/pci/devices/$PCIE_EP/numa_node)
+CPU=$(cut -d- -f1 /sys/devices/system/node/node$NODE/cpulist | cut -d, -f1)
+
 # Latency test (BAR read wall clock + FPGA-internal MRd->CplD)
-sudo ./dump_debug 0000:b1:00.0 latency
+sudo ./dump_debug $PCIE_EP latency
 
 # Host memory fetch latency as seen by the FPGA (prints the first MRd->CplD pair)
-sudo ./dma_test 0000:b1:00.0 latency
+sudo ./dma_test $PCIE_EP latency
 
 # Repeated DMA timing
-for i in $(seq 10); do sudo ./dma_test 0000:b1:00.0 h2c 64 | tail -1; done
+for i in $(seq 10); do sudo ./dma_test $PCIE_EP h2c 64 | tail -1; done
 
 # DMA transfer test
-sudo ./dma_test 0000:b1:00.0 h2c 256
-sudo ./dma_test 0000:b1:00.0 c2h 256
+sudo ./dma_test $PCIE_EP h2c 256
+sudo ./dma_test $PCIE_EP c2h 256
 
 # NUMA-aware runs (FPGA on node 1): pin the tool and its memory
-numactl --physcpubind=24 --membind=1 sudo ./dma_test 0000:b1:00.0 compare 4096 2000
-DMA_TEST_FLUSH=1 numactl --physcpubind=0 --membind=1 sudo -E ./dma_test 0000:b1:00.0 h2c_wb 4096 2000
+numactl --physcpubind=$CPU --membind=$NODE sudo ./dma_test $PCIE_EP compare 4096 2000
+DMA_TEST_FLUSH=1 numactl --physcpubind=$CPU --membind=$NODE sudo -E ./dma_test $PCIE_EP h2c_wb 4096 2000
 
 # DMA completed by MSI-X (v3), 100 runs, host wall clock
-sudo ./dma_test 0000:b1:00.0 irq 4096 100
+sudo ./dma_test $PCIE_EP irq 4096 100
 
 # v4: 32 B TLPs (v3 behaviour) vs. 128 B, byte-exact sizes and offsets
-DMA_TEST_BURST_LEN=4 sudo -E numactl --physcpubind=24 --membind=1 ./dma_test 0000:b1:00.0 compare 4096 1000
-DMA_TEST_OFFSET=5 sudo -E ./dma_test 0000:b1:00.0 c2h 13
-DMA_TEST_ALIGN64=1 DMA_TEST_OFFSET=8 sudo -E ./dma_test 0000:b1:00.0 h2c 4088
+DMA_TEST_BURST_LEN=4 sudo -E numactl --physcpubind=$CPU --membind=$NODE ./dma_test $PCIE_EP compare 4096 1000
+DMA_TEST_OFFSET=5 sudo -E ./dma_test $PCIE_EP c2h 13
+DMA_TEST_ALIGN64=1 DMA_TEST_OFFSET=8 sudo -E ./dma_test $PCIE_EP h2c 4088
 
 # FPGA time vs. time outside the FPGA for one MSI-X transfer (<= 512 B)
-sudo ./dma_test 0000:b1:00.0 irq_trace 256
+sudo ./dma_test $PCIE_EP irq_trace 256
 
 # Capture sniffer traces
-sudo ./dump_debug 0000:b1:00.0 start
-sudo ./dma_test 0000:b1:00.0 c2h 64
-sudo ./dump_debug 0000:b1:00.0 dma 20
+sudo ./dump_debug $PCIE_EP start
+sudo ./dma_test $PCIE_EP c2h 64
+sudo ./dump_debug $PCIE_EP dma 20
 ```

@@ -85,3 +85,27 @@ Details: [C. DDR4 Bring-up History](c-ddr4-history.md).
 |-------|------------------------|----------------|
 | 0x3D | -0.036 / +0.192 ns | sniffer fixes (event queues, handshake capture, PCIe depth 124). 43 endpoints: DMA H2C local write data -> local RAM M20K (-0.036, unchanged logic), PCIe sniffer `full` -> event queue data enables (-0.013, new), `tx_rl_adapter` count -> FIFO memory enables (-0.010, unchanged logic) -> RAM write port registered in `axi_ram`; sniffer queue enables from registers only (room before the pop); TX adapter `not_full` register, free slot written every cycle |
 | **0x3E** | **0.000 / +0.212 ns** | **met on all clocks**, no 16746 warnings. Hardware: existing checks pass (DMA 32 / 32 byte-exact cases, MSI-X, DDR4 8 GB 19100 / 19150 MB/s, DMA to DDR, no AER); sniffer traces exact (every BAR write AW / W / B, the 8 B C2H AW / W / B, each TLP once, `lost` 0); `bw_test` 1 M back-to-back BAR writes and reads without a hang |
+
+## A.5 Host reads in flight (builds 0x3F-)
+
+All 512-bit; the third `build_fpga.sh` argument is `MAX_RD`. Also in these
+builds: TX credit registers on the PCIe status page (`0xA000`, CAPS at
+`0xA010`).
+
+| Build | `MAX_RD` | Setup (core / afi_clk) | Result and fix |
+|-------|----------|------------------------|----------------|
+| 0x3F | 1 | -0.080 / +0.220 ns | the bridge's 2-entry R queue was inferred as a RAM; its output -> DMA H2C buffer (-0.080); old DMA buffer -> W data paths at -0.04 -> R queue forced to registers (`ramstyle "logic"`) |
+| 0x40 | 8 | -0.342 / +0.166 ns | 939 endpoints: R fetch decision, `ret_ptr` -> head slot mux -> `s_done >= need` -> `ret_ptr` / `rk` (-0.342); DMA chunk FIFO `cf` inferred as a RAM, its output register drove the whole write-side plan (-0.313) -> head slot state copied into registers, `r_need` registered (2 cycles more per read), `cf` forced to registers |
+| **0x41** | 1 | **+0.009 / +0.102 ns** | **met**, no 16746 warnings. Hardware: existing checks pass, CAPS 1, DDR4 8 GB 19101 / 19150 MB/s, DMA to DDR 16 MB H2C 630 / C2H 3153 MB/s, no AER |
+| **0x42** | 8 | **0.000 / +0.259 ns** | **met** (hold +0.002), no 16746 warnings. Hardware: existing checks pass, CAPS 8, H2C byte offsets 1-7, H2C to DDR 3801 MB/s at 16 MB, 4173 MB/s at 4 GB - 1 (byte-exact), no AER |
+| 0x43 | 32 | -0.433 / +0.101 ns | 3644 endpoints, recovery -0.076: `rx_seg_fifo` output -> tag -> 32-way `s_recv` mux -> add -> `s_recv` (-0.433); BAR write data from the same output (-0.39, unchanged logic); core reset -> `tx_data_r` enable (-0.387, unchanged logic) -> stage R: CplD beats registered before the slot lookup |
+| 0x44 | 32 | -0.255 / +0.103 ns | 2190 endpoints, recovery -0.079: `cr_tag` -> mux -> add -> `s_recv` write decode (-0.255); `send_ptr` -> pending compare / header mux -> TX_IDLE (-0.219); core reset -> `ddr_test` registers by the EMIF (recovery) -> one-hot tag, `s_next` (no add before the mux), `host_mrd_pending` and the MRd fields in registers, own reset chain for `ddr_test` |
+| 0x45 | 16 | 0.000 / +0.277 ns | setup met; recovery -0.055 (core reset -> `ddr_test`, as 0x44) |
+| 0x46 | 32 | +0.003 / +0.243 ns | setup met; recovery -0.108: core reset -> ~2000 bridge slot registers (`s_addr` etc.) -> slot state without reset (set on allocation, `s_sent` marks valid) |
+| **0x47** | 16 | **+0.024 / +0.153 ns** | **met** (hold +0.006, recovery +0.317), no 16746 warnings. Hardware: existing checks pass, CAPS 16, H2C byte offsets 1-7, H2C to DDR 6993 MB/s at 16 MB, 7257 MB/s at 4 GB - 1 (byte-exact), no AER |
+| 0x48 | 32 | -0.049 / +0.209 ns | recovery met (+0.325); 81 endpoints: without a reset `s_addr` became a RAM, its output -> MRd header (-0.049); DMA buffer -> W data at -0.01 (as before) -> slot arrays forced to registers (`ramstyle "logic"`) |
+| 0x49 | 32 | +0.008 / +0.227 ns | met (hold +0.012, recovery +0.425). Hardware: existing checks pass, CAPS 32; H2C to DDR hangs (DMA busy, status 0x1) for transfers of more than 32 reads: 33 reads 5 / 5 pass, 36 reads 4 / 5, 40 and more fail. Not seen in simulation (slots reused up to 64 in flight) -> debug registers 0xA018-0xA038 |
+| 0x4A | 32 | +0.014 / +0.242 ns | met. Debug registers after each hang: `rx_seg_fifo` overflow set, one CplD header fewer than MRds sent, the head slot without data (the host sends each 512 B read as one CplD) -> `rx_seg_fifo`: 2 reads in flight and a 2-entry output queue (it drained one segment every 2 cycles, 8 GB/s), lanes 256 deep with `rx_ready` down at half full (room for 128 cycles after it) |
+| 0x4B / 0x4C | 32 / 16 | -0.191 / -0.192 ns | 752 / 777 endpoints: the 2-entry output queue became an MLAB, its output -> bridge RX decode (-0.171); `ddr_axi` `s_axi_wready` -> `rq_done` through the shared request strobe (-0.192, unchanged logic) -> output register + skid register; own read-request strobe in `ddr_axi` |
+| **0x4D** | 32 | **+0.012 / +0.233 ns** | **met** (hold +0.003, recovery +0.365), no 16746 warnings. Hardware: existing checks pass, CAPS 32, H2C byte offsets 1-7; 16 KB - 16 MB x 10 each: 50 / 50 pass, RX FIFO overflow 0; H2C to DDR 10062 MB/s at 16 MB, 10105 MB/s at 4 GB - 1 (byte-exact, also at offset 1 to the top of the 8 GB), no AER |
+| 0x4E | 16 | +0.054 / +0.238 ns | met (as 0x4D, 16 reads); built as a fallback, not loaded |

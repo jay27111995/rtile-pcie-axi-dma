@@ -63,7 +63,7 @@ master sniffer the DMA engine's host port.
 | Board | Agilex 7 I-Series dev kit DK-DEV-AGI027-RA, part `AGIB027R29A1E1VB` |
 | PCIe | R-Tile Gen5 x16 endpoint; trains at **Gen4 x16** (16 GT/s per lane, ~31.5 GB/s per direction) because the host root port (Ice Lake) is Gen4 |
 | Core clock | 500 MHz (R-Tile `coreclkout`) |
-| DMA datapath | `DMA_DATA_W` = 64..1024 bits, default 512 ([3.3](3-dma-engine/datapath-width.md)) |
+| DMA datapath | `DMA_DATA_W` = 64..1024 bits, default 512 ([3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)) |
 | BAR access | 64-bit AXI, one QW per access |
 | TLP size | up to 512 B (MPS of the IP and the host) |
 | DDR4 | DDR4-2666 x64 (8 GB, channel comp0), afi_clk 333 MHz, 21.3 GB/s peak |
@@ -86,6 +86,7 @@ axi_bridge_hw (fpga/axi_bridge_hw.sv, Quartus only)
     │   ├── ddr_axi    DMA port: AXI -> 64 B lines, clock crossing
     │   └── ddr4_ctrl  DDR4 command scheduler (afi_clk)
     ├── msix_table
+    ├── pcie_status    TX credit status page
     ├── pcie_sniffer
     └── axi_sniffer x2 (slave: BAR, master: DMA host port)
 ```
@@ -107,7 +108,8 @@ BAR0 is 4 MB; `top` decodes address bits [15:12], so the map repeats every
 | `0x6000-0x7FFF` | AXI master sniffer | 256-entry DMA host-port trace |
 | `0x8000-0x8FFF` | MSI-X | table at `0x8000` (4 x 16 B), PBA at `0x8800` ([2.1.6](2-pcie-bridge/spec.md#216-msi-x)) |
 | `0x9000-0x9FFF` | DDR4 | status, single bursts, pattern test ([4.1.4](4-ddr4/spec.md#414-registers-bar0-0x9000)) |
-| `0xA000-0xFFFF` | unmapped | reads 0, writes ignored |
+| `0xA000-0xAFFF` | PCIe status | TX credit state of the bridge, read-only ([2.1.7](2-pcie-bridge/spec.md#217-tx-credits)) |
+| `0xB000-0xFFFF` | unmapped | reads 0, writes ignored |
 
 DMA local address space (34 bits, [3.1.3.2](3-dma-engine/spec.md#3132-local-master)):
 

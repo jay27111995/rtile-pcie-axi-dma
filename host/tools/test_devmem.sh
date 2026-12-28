@@ -4,7 +4,8 @@
 
 set -e
 
-PCIE_EP="${1:-0000:b4:00.0}"
+# Endpoint BDF: first argument or $PCIE_EP
+PCIE_EP="${1:-${PCIE_EP:?usage: $0 <endpoint BDF> (or set PCIE_EP)}}"
 
 # Get BAR0 address
 BAR0=$(lspci -s ${PCIE_EP#0000:} -v 2>/dev/null | grep "Region 0" | awk '{print $4}')
@@ -16,8 +17,7 @@ echo "BAR0 physical address: $BAR0"
 
 # Enable memory access
 echo "Enabling memory access..."
-PCIE_RP="0000:b3:00.0"
-sudo setpci -s ${PCIE_EP} COMMAND=0x06  # Memory + Master enable
+sudo setpci -s ${PCIE_EP} COMMAND=0x06 # Memory + Master enable
 
 # Wait for settle
 sleep 0.1
@@ -38,7 +38,7 @@ if command -v devmem2 &>/dev/null; then
     sudo devmem2 $DEBUG_ADDR w
 elif [ -c /dev/mem ]; then
     # Use dd with xxd as fallback
-    sudo dd if=/dev/mem bs=4 count=1 skip=$((DEBUG_ADDR/4)) 2>/dev/null | xxd -e
+    sudo dd if=/dev/mem bs=4 count=1 skip=$((DEBUG_ADDR / 4)) 2>/dev/null | xxd -e
 else
     echo "No devmem2 or /dev/mem available"
     exit 1

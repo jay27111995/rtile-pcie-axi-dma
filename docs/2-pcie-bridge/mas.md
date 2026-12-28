@@ -12,6 +12,7 @@ How the bridge is built. External behavior is in the
 | `rtile_crdt` | `rtl/rtile_crdt.sv` | core | RX credit init (infinite), TX credit counts |
 | `tx_rl_adapter` | `rtl/tx_rl_adapter.sv` | core | store-and-forward TX FIFO, readyLatency 3, segment mapping |
 | `msix_table` | `rtl/msix_table.sv` | core | table, PBA, pending / coalescing, message source |
+| `pcie_status` | `rtl/pcie_status.sv` | core | read-only status page (TX credits) at BAR0 `0xA000` |
 
 `rx_seg_fifo` and `tx_rl_adapter` are instantiated in
 `fpga/axi_bridge_hw.sv` (they adapt the IP's 4-segment interface); the
@@ -31,16 +32,24 @@ flowchart LR
     IN["RX segments st0..st3"] --> S0[stage0 regs]
     S0 --> PK[pack into 4 lanes]
     PK --> LF["lane FIFOs (M20K)"]
-    LF -->|read in order| OR[out reg]
+    LF -->|read in order| OR["out register<br/>+ skid register"]
     OR -->|"one segment per cycle (out_ready)"| CORE[pcie_axi_bridge]
 ```
 
 - Every valid segment (`hvalid` or `dvalid`) is packed into the next free
   lane FIFO, in segment order st0..st3.
-- Output: one segment per cycle in order. A TLP spanning segments comes
-  out as a header beat (`hvalid`, `sop`) and data-only beats up to `eop`.
-- `rx_ready` from occupancy, leaving room for 27 cycles x 4 segments plus
-  pipeline margin.
+- Output: one segment per cycle in order: up to 2 lane reads in flight
+  into the out register and a skid register (the core reads the out
+  register directly; a 2-entry queue became an MLAB and failed timing on
+  0x4B). A TLP spanning segments comes out as a
+  header beat (`hvalid`, `sop`) and data-only beats up to `eop`. Up to
+  build 0x4A one read was in flight, one segment every 2 cycles (8 GB/s).
+- Lane FIFOs 256 entries deep (1024 segments); `rx_ready` drops at half
+  full, so 128 cycles x 4 segments may still arrive after it. 0x4A (64
+  entries, ready down at 124 of 256) overflowed with 32 host reads in
+  flight and lost CplDs; a lane is 10 M20Ks up to 512 entries, so the
+  depth costs no M20K.
+- `overflow` (sticky) is visible in the debug registers (spec 2.1.7).
 
 ### 2.2.2.2 Decode
 
@@ -83,40 +92,88 @@ path, not a data path.
 
 ## 2.2.4 Host read path (MRd)
 
-### 2.2.4.1 Request
+```mermaid
+flowchart LR
+    AR["AR (registered)"] -->|"slot alloc_ptr"| SL["slot state<br/>addr, QWs, lane, beats"]
+    SL -->|"slot send_ptr"| TX["TX_HOST_MRD<br/>tag = slot"]
+    CPL["CplD beat"] --> R0["stage R<br/>beat registered"]
+    R0 -->|"tag -> slot"| A["stage A<br/>slot, entry"]
+    A --> B["stage B<br/>bank lane, row"]
+    B --> C["stage C<br/>RAM write, s_done"]
+    C --> RB["read buffer<br/>NB banks"]
+    RB -->|"slot ret_ptr"| RQ["R queue<br/>2 beats"]
+    RQ --> R["AXI R"]
+```
 
-The AR handshake is registered (`ar_*_r`) and loads the request:
-`host_mrd_qws` (from `aruser`, or full beats), the start lane `off`, a new
-tag, `host_mrd_pending`. The arbiter sends the MRd (`TX_HOST_MRD`); the
-request becomes `inflight` until the last R beat.
+### 2.2.4.1 Slots and request
+
+`MAX_RD` slots form a ring with three pointers:
+
+- `alloc_ptr`: the registered AR handshake (`ar_*_r`) loads the slot's
+  address, QWs (from `aruser`, or full beats), start lane `s_off` and beat
+  count; `s_next` is set to the start lane, `s_done` cleared.
+- `send_ptr`: `host_mrd_pending` while it trails `alloc_ptr` (a register
+  holding the exact next state); the arbiter sends the MRd of slot
+  `send_ptr` (`TX_HOST_MRD`) with tag = slot number, and `s_sent` marks
+  the slot as expecting CplDs. Address and QWs of that slot are copied
+  into registers every cycle; they are current before `TX_HOST_MRD` can
+  run again (timing, 0x44).
+- `ret_ptr`: R beats leave from this slot; after its last beat the slot
+  is free.
+
+`arready` is registered: low when the slots in use, plus the handshake of
+this cycle and the one being registered, would reach `MAX_RD`.
 
 ### 2.2.4.2 Read buffer
 
-`host_mrd_buf`: up to 64 QWs kept in **host-lane order**: entry q =
-request QW + `off`, so R beat k is row k (entries `k*MQ .. k*MQ+MQ-1`),
-`MAXB / MQ + 1` rows. The R side then needs no lane rotation.
+`rbuf`: NB = max(MQ, 4) banks of 64-bit QWs (block RAM), depth `MAX_RD` x
+NRS rows, NRS = ceil((64 + MQ) / NB). Entries are in **host-lane order**:
+entry q of a slot = request QW + `s_off` is bank q mod NB, row q / NB, at
+address {slot, row}. NB >= 4 puts the up to 4 QWs of a CplD beat in
+different banks; NB >= MQ does the same for the MQ QWs of an R beat, so
+the R side needs no lane rotation.
 
-### 2.2.4.3 CplD write stage
+### 2.2.4.3 CplD write pipeline
 
-A CplD beat carries up to 4 QWs (256 bits). Stage 1 (decode cycle)
-allocates entries (`host_mrd_buf_wr_ptr`, `host_mrd_q`) and computes the
-QW count; stage 2 writes the buffer:
+A CplD beat carries up to 4 QWs (256 bits) and counts only when taken
+(`rx_st_ready`; while TX sends, the beat waits in `rx_seg_fifo`).
 
-- `MQ >= 4`: each bank takes at most one QW of a beat; its source lane,
-  row and valid bit (`cplw_bsel`, `cplw_brow`, `cplw_bv`) are computed in
-  stage 1, so stage 2 is one 4:1 select per bank.
-- `MQ < 4`: a per-entry write mask (`cplw_we`) and lane select.
+- Stage R: every taken beat that may belong to a CplD is registered (tag
+  as one-hot `cr_oh`, EOP, data, and the QW counts from Length: header
+  beat, next beat, rest, total), so the slot lookup starts from a register
+  (timing, build 0x43 with 32 slots).
+- Stage A: the one-hot tag selects the slot (`rx_tag_ok`: tag < `MAX_RD`
+  and `s_sent`) with an AND-OR mux. The entry of the beat's first QW is
+  `s_next` of the slot on the header beat (lane offset + QWs of earlier
+  CplDs), `cpl_q` on continuation beats. On the header beat `s_next`
+  moves to the end of the whole CplD, so the next CplD of the same tag
+  starts after it (timing, 0x44: no add before the mux, no decode on the
+  write).
+- Stage B: per bank the source lane, row and enable (`cplw_bsel`,
+  `cplw_brow`, `cplw_bv`).
+- Stage C: the RAM write; `s_done` (QWs written) advances in the same
+  cycle.
 
-QWs per CplD: Length / 2 on the header beat (`cplf_*`), then the rest on
-continuation beats (`cpl_cleft`, `cpl_cbeat`), both computed in parallel;
-the tag compare only selects (timing). CplDs may be split at any RCB
-multiple and arrive in address order, so a running pointer is enough.
+QWs per CplD: Length / 2 on the header beat (`cr_f*`, computed in stage
+R), then the rest on continuation beats (`cpl_cleft`, `cpl_cbeat`); the
+tag only selects (timing). CplDs of different tags may interleave;
+those of one tag arrive in address order, so a running count per slot is
+enough.
 
 ### 2.2.4.4 R beats
 
-A beat leaves when `host_mrd_buf_wr_done` (QWs written) reaches the QWs
-the beat needs (`host_mrd_need`, from registered values). `m_axi_rdata`
-is loaded from the row in the same condition, without reset.
+Beat `rk` of slot `ret_ptr` is fetched from the RAM once `s_done` reaches
+the QWs it needs (`r_need_r`) and the 2-entry R queue has room (counting
+the fetch whose data arrives this cycle). The head slot's `s_sent`,
+`s_done`, QWs, lane and last beat are copied into registers (`h_*`) every
+cycle and `r_need_r` is registered for the next beat, so the fetch
+decision uses no slot mux (timing, build 0x40). After the head moves,
+`h_fresh` blocks the fetch for 2 cycles until the copies and `r_need_r`
+belong to the new head; a copy one cycle old is safe because `s_done` only
+grows while a slot is the head. The RAM output goes into the queue (in
+registers) one cycle later; `m_axi_rvalid` / `rdata` / `rlast` come from
+the queue head. `rid` is constant: the order of R beats is the order of
+ARs.
 
 ## 2.2.5 Host write path (MWr)
 
@@ -199,7 +256,7 @@ ready).
   update (header 2 bits, data 4 bits per type), one update of 0 during
   init = infinite, later updates return credits. Outputs `tx_h_ok`,
   `tx_d_inf`, `tx_d_avail`; `tx_use` / `tx_use_type` / `tx_use_d`
-  consume. `tx_status` feeds DMA registers `0x40` / `0x48`.
+  consume. `tx_status` goes to `pcie_status` (BAR0 `0xA000`).
 
 ## 2.2.9 `msix_table`
 
@@ -220,6 +277,7 @@ ready).
 | CplD stage data / pointer / mask loaded every cycle, only `cplw_valid` qualified | 0x28 -0.071 ns |
 | Wide data registers without reset | 0x23 recovery -0.072 ns |
 | TX adapter `not_full` register, free slot written every cycle | 0x3D -0.010 ns |
+| R fetch from head-slot copies, `r_need` registered; R queue in registers | 0x40 -0.342 ns, 0x3F -0.080 ns |
 
 Full history: [A. Build History](../appendix/a-build-history.md).
 
@@ -231,9 +289,10 @@ Full history: [A. Build History](../appendix/a-build-history.md).
 | CplD RCB split, Length / Byte Count / Lower Address | `tb_rtile` 7, 8, 15 |
 | Address decode | `tb_rtile` 18 |
 | Host MRd with random / whole completions | `tb_rtile` 26, co-sim `-cplsplit 0/1/2` |
+| Reads in flight (`MAX_RD`), CplDs interleaved between tags, tag reuse | `tb_rtile` 33; whole suite with `DMA_RD=N` and `TB_CPL_LAT` / `TB_CPL_JIT` / `TB_CPL_REORDER` ([6](../6-verification.md)) |
 | MWr byte enables, 512 B TLPs, 4 KB | `tb_rtile` 23, 24, 28 |
 | TX backpressure inside multi-beat TLPs | `tb_rtile` 29, co-sim `-txbp` |
 | Finite TX credits, re-init | `tb_rtile` 30, `run_crdt.sh` (13) |
-| RX segments: starts on any segment, wrap, 3 SOPs per cycle | `run_rx_fifo.sh` (6), `run_rtile_model.sh` (44) |
+| RX segments: starts on any segment, wrap, 3 SOPs per cycle, drain rate one segment per cycle | `run_rx_fifo.sh` (7), `run_rtile_model.sh` (44) |
 | MSI-X table, mask, PBA, coalescing | `run_msix_table.sh` (9), `tb_rtile` 10, 16, 17 |
 | Every TLP against the PCIe and R-Tile rules | checker in `tb/rtile_model.h` (all tests, co-sim) |

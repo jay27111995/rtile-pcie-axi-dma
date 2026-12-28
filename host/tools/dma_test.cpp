@@ -52,10 +52,47 @@ bool wait_dma_done(Bar &bar, int timeout_cycles = 10000) {
 // afterwards every byte in the range must hold the pattern and every byte
 // outside it the sentinel, so a TLP that writes too many bytes is caught.
 //=============================================================================
-#define DMA_BURST_LEN 0x28   // chunk size in beats (1-64)
-#define DMA_CRDT_STATUS 0x40 // TX credits per type (read-only)
-#define DMA_CRDT_EARLY 0x48  // TLPs sent before TX credit init
-#define CTRL_ALIGN64 0x10    // ctrl[4]: first chunk ends on a 64 B boundary
+#define DMA_BURST_LEN 0x28 // chunk size in beats (1-64)
+// PCIe bridge status page (pcie_status, BAR0 0xA000; DMA 0x40 / 0x48 up to
+// build 0x3E)
+#define PSTAT_CRDT 0xA000  // TX credits per type (read-only)
+#define PSTAT_EARLY 0xA008 // TLPs sent before TX credit init
+#define PSTAT_CAPS 0xA010  // MAX_RD: host reads in flight
+#define PSTAT_DBG 0xA018 // 0x018-0x038: host read / H2C debug (0x4A and later)
+
+// Host read path and H2C state after a hang (pcie_status 0x018-0x038).
+// Called before the device is closed: the next open resets the design.
+static void dump_rd_debug(Bar &bar) {
+  uint64_t d0 = bar.read64(PSTAT_DBG), sent = bar.read64(PSTAT_DBG + 8),
+           cnt = bar.read64(PSTAT_DBG + 16), d3 = bar.read64(PSTAT_DBG + 24),
+           h = bar.read64(PSTAT_DBG + 32);
+  printf("  --- host read debug (0xA018-0xA038) ---\n");
+  printf("  slots: alloc %lu send %lu ret %lu (mod 256), head beat %lu, "
+         "head done %lu / qws %lu, need %lu\n",
+         d0 >> 56, (d0 >> 48) & 0xFF, (d0 >> 40) & 0xFF, (d0 >> 32) & 0xFF,
+         (d0 >> 24) & 0x7F, (d0 >> 16) & 0x7F, (d0 >> 8) & 0x7F);
+  printf("  head sent %lu fresh %lu, R queue %lu, CplD active %lu, MRd "
+         "pending %lu, arready %lu\n",
+         (d0 >> 7) & 1, (d0 >> 5) & 3, (d0 >> 3) & 3, (d0 >> 2) & 1,
+         (d0 >> 1) & 1, d0 & 1);
+  printf("  s_sent 0x%016lx\n", sent);
+  printf("  CplD headers %lu, dropped (unknown tag) %lu, Cpl without data "
+         "%lu\n",
+         cnt >> 32, (cnt >> 16) & 0xFFFF, cnt & 0xFFFF);
+  printf("  MRds sent %lu, completions with status != SC %lu, RX FIFO "
+         "overflow %lu\n",
+         d3 >> 32, (d3 >> 16) & 0xFFFF, d3 & 1);
+  printf("  H2C: issuer %lu, write side %lu, in flight %lu, chunk FIFO wp %lu "
+         "rp %lu, R beat %lu, W beat %lu\n",
+         h >> 60, (h >> 56) & 0xF, (h >> 49) & 0x7F, (h >> 42) & 0x7F,
+         (h >> 35) & 0x7F, (h >> 27) & 0xFF, (h >> 19) & 0xFF);
+  printf("  host ar v/r %lu/%lu r v/r %lu/%lu; local aw v/r %lu/%lu w v/r "
+         "%lu/%lu b v/r %lu/%lu\n",
+         (h >> 18) & 1, (h >> 17) & 1, (h >> 16) & 1, (h >> 15) & 1,
+         (h >> 14) & 1, (h >> 13) & 1, (h >> 12) & 1, (h >> 11) & 1,
+         (h >> 10) & 1, (h >> 9) & 1);
+}
+#define CTRL_ALIGN64 0x10 // ctrl[4]: first chunk ends on a 64 B boundary
 #define SENTINEL 0xEEEEEEEEEEEEEEEEULL
 
 static uint32_t test_offset() {
@@ -137,6 +174,8 @@ static bool test_dir(Bar &bar, DmaBuffer &buf, uint32_t size, bool c2h) {
 
   if (!wait_dma_done(bar)) {
     printf("  [X] FAIL: DMA timeout\n");
+    if (!c2h)
+      dump_rd_debug(bar);
     return false;
   }
   auto end = std::chrono::high_resolution_clock::now();
@@ -491,6 +530,8 @@ void usage(const char *prog) {
   printf("  latency    Measure FPGA→Host→FPGA DMA read latency\n");
   printf("  regs       Just test DMA register access\n");
   printf("  credits    Show the TX credits the R-Tile granted (per type)\n");
+  printf("  rddbg      Host read / H2C debug registers (printed on an H2C "
+         "timeout too)\n");
   printf("  h2c_irq    H2C with MSI-X completion (timed, iterations)\n");
   printf("  c2h_irq    C2H with MSI-X completion (timed, iterations)\n");
   printf("  irq        Both, with MSI-X completion\n");
@@ -755,6 +796,8 @@ static int test_ddr(pcie::Device &dev, uint32_t size, int iters) {
               std::chrono::high_resolution_clock::now() - t0)
               .count();
     uint64_t st = bar.read64(DMA_STATUS);
+    if (!done) // also for C2H: the bridge and DDR side are shared
+      dump_rd_debug(bar);
     bar.write64(DMA_CTRL, 0);
     if (!done || (st & 4)) {
       printf("  [X] %s: %s (status 0x%lx)\n", c2h ? "C2H" : "H2C",
@@ -860,11 +903,11 @@ static int run(int argc, char *argv[]) {
   if (strcmp(cmd, "credits") == 0) {
     // Per type t at bits [t*20 +: 20]: {done_h, done_d, inf_h, inf_d,
     // header credits (6 bits, saturated), data credits (10 bits, saturated)}
-    uint64_t st = bar.read64(DMA_CRDT_STATUS);
-    uint64_t early = bar.read64(DMA_CRDT_EARLY) & 0xFFFF;
+    uint64_t st = bar.read64(PSTAT_CRDT);
+    uint64_t early = bar.read64(PSTAT_EARLY) & 0xFFFF;
     static const char *nm[3] = {"P  (MWr, MSI-X)", "NP (MRd)", "CPL (CplD)"};
     printf("=== TX credits held by the design (granted by the R-Tile) ===\n");
-    printf("  raw 0x40 = 0x%016lx\n", st);
+    printf("  raw 0xA000 = 0x%016lx\n", st);
     for (int t = 0; t < 3; t++) {
       uint32_t f = (st >> (t * 20)) & 0xFFFFF;
       bool dh = f >> 19 & 1, dd = f >> 18 & 1, ih = f >> 17 & 1,
@@ -876,6 +919,12 @@ static int run(int argc, char *argv[]) {
              id ? "infinite" : (std::to_string(d) + " x 16 B").c_str());
     }
     printf("  TLPs sent before credit init: %lu\n", early);
+    // CAPS: host reads in flight (build parameter MAX_RD; 0 before 0x3F)
+    printf("  host reads in flight (CAPS 0xA010): %lu\n",
+           bar.read64(PSTAT_CAPS) & 0x7F);
+    return 0;
+  } else if (strcmp(cmd, "rddbg") == 0) {
+    dump_rd_debug(bar);
     return 0;
   } else if (strcmp(cmd, "regs") == 0) {
     printf("=== DMA Register Test ===\n");

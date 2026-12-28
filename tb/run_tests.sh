@@ -25,16 +25,16 @@ NC='\033[0m' # No Color
 #=============================================================================
 build_tests() {
     echo -e "${YELLOW}Building RTL with Verilator...${NC}"
-    
+
     # Check for Verilator
-    if ! command -v verilator &> /dev/null; then
+    if ! command -v verilator &>/dev/null; then
         echo "Error: verilator not found. Please load Verilator module."
         exit 1
     fi
-    
+
     # Clean
     rm -rf obj_dir test_regression test_benchmark
-    
+
     # Build regression test
     echo "Building test_regression..."
     verilator --cc --exe --build \
@@ -47,6 +47,7 @@ build_tests() {
         ../rtl/dma_engine.sv \
         ../rtl/pcie_axi_bridge.sv \
         ../rtl/msix_table.sv \
+        ../rtl/pcie_status.sv \
         ../rtl/ddr_test.sv \
         ../rtl/ddr_axi.sv \
         ../rtl/ddr4_ctrl.sv \
@@ -57,7 +58,7 @@ build_tests() {
         -CFLAGS "-std=c++17 -O2" \
         -o test_regression
     mv obj_dir/test_regression .
-    
+
     # Build benchmark
     echo "Building test_benchmark..."
     rm -rf obj_dir
@@ -71,6 +72,7 @@ build_tests() {
         ../rtl/dma_engine.sv \
         ../rtl/pcie_axi_bridge.sv \
         ../rtl/msix_table.sv \
+        ../rtl/pcie_status.sv \
         ../rtl/ddr_test.sv \
         ../rtl/ddr_axi.sv \
         ../rtl/ddr4_ctrl.sv \
@@ -81,7 +83,7 @@ build_tests() {
         -CFLAGS "-std=c++17 -O2" \
         -o test_benchmark
     mv obj_dir/test_benchmark .
-    
+
     echo -e "${GREEN}Build complete${NC}"
 }
 
@@ -92,11 +94,11 @@ run_regression() {
     echo ""
     echo -e "${YELLOW}Running Regression Tests...${NC}"
     echo ""
-    
+
     if [ ! -f test_regression ]; then
         build_tests
     fi
-    
+
     ./test_regression
     return $?
 }
@@ -108,11 +110,11 @@ run_benchmarks() {
     echo ""
     echo -e "${YELLOW}Running Benchmarks...${NC}"
     echo ""
-    
+
     if [ ! -f test_benchmark ]; then
         build_tests
     fi
-    
+
     ./test_benchmark
 }
 
@@ -130,29 +132,29 @@ clean() {
 # Main
 #=============================================================================
 case "${1:-all}" in
-    all)
-        build_tests
-        run_regression
-        REGRESS_RESULT=$?
-        run_benchmarks
-        exit $REGRESS_RESULT
-        ;;
-    regress|regression)
-        build_tests
-        run_regression
-        ;;
-    bench|benchmark)
-        build_tests
-        run_benchmarks
-        ;;
-    build)
-        build_tests
-        ;;
-    clean)
-        clean
-        ;;
-    *)
-        echo "Usage: $0 [all|regress|bench|build|clean]"
-        exit 1
-        ;;
+all)
+    build_tests
+    run_regression
+    REGRESS_RESULT=$?
+    run_benchmarks
+    exit $REGRESS_RESULT
+    ;;
+regress | regression)
+    build_tests
+    run_regression
+    ;;
+bench | benchmark)
+    build_tests
+    run_benchmarks
+    ;;
+build)
+    build_tests
+    ;;
+clean)
+    clean
+    ;;
+*)
+    echo "Usage: $0 [all|regress|bench|build|clean]"
+    exit 1
+    ;;
 esac

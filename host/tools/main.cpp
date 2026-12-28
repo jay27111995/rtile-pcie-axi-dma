@@ -17,7 +17,7 @@
 static int run(int argc, char *argv[]) {
   if (argc < 2) {
     printf("Usage: %s <pcie_device|sim>\n", argv[0]);
-    printf("Example: %s 0000:b4:00.0\n", argv[0]);
+    printf("Example: %s 0000:01:00.0\n", argv[0]);
     printf("         %s sim              # Connect to sim_server\n", argv[0]);
     return 1;
   }

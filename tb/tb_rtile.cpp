@@ -90,8 +90,64 @@ int dbg_tx = 0;             // > 0: print TX SOPs and credit pins (count down)
 // x86 MSI window: MWr to 0xFEExxxxx is an interrupt message, not memory
 static bool is_msi_addr(uint64_t a) { return (a >> 20) == 0xFEE; }
 
-// Queue the completions for a DMA read as segment beats
+// Host read model. With cpl_lat = 0 and cpl_reorder = 0 the completions
+// of a DMA read are queued at once and in order (the behaviour up to one
+// read in flight). Otherwise each read waits cpl_lat (+ random cpl_jit)
+// cycles, and with cpl_reorder the host picks a random ready read for its
+// next CplD: CplDs of different tags interleave, those of one tag stay in
+// address order (PCIe 6.0 2.3.1.1). A tag reused while outstanding is a
+// violation.
+int cpl_lat = 0, cpl_jit = 0, cpl_reorder = 0;
+struct HostRead {
+  uint8_t tag;
+  int ready; // cycle from which its CplDs may be sent
+  std::deque<std::vector<RxBeat>> cpls;
+};
+static std::vector<HostRead> host_reads;
+static std::vector<bool> tag_busy(256, false);
+// Extra cycles a fixed-length H2C wait needs for the host read latency
+static int lat_pad() { return cpl_lat + cpl_jit; }
+int max_reads_in_flight = 0;
+uint64_t reads_out_of_order = 0; // CplDs sent for a read other than the oldest
+
+static void queue_cpl(const std::vector<RxBeat> &c) {
+  for (const RxBeat &b : c) {
+    rx_beats.push_back(b);
+    rx_pushed++;
+  }
+}
+
+// Move the next CplD of a ready read into the RX queue (one TLP at a time,
+// so beats of different TLPs never interleave)
+static void host_read_step() {
+  if (host_reads.empty() || !rx_beats.empty())
+    return;
+  std::vector<int> ready;
+  for (int i = 0; i < (int)host_reads.size(); i++)
+    if (host_reads[i].ready <= cycle)
+      ready.push_back(i);
+  if (ready.empty())
+    return;
+  int pick = cpl_reorder ? ready[tb_rand() % ready.size()] : ready[0];
+  if (pick != 0)
+    reads_out_of_order++;
+  HostRead &r = host_reads[pick];
+  queue_cpl(r.cpls.front());
+  r.cpls.pop_front();
+  if (r.cpls.empty()) {
+    tag_busy[r.tag] = false;
+    host_reads.erase(host_reads.begin() + pick);
+  }
+}
+
+// Build the completions for a DMA read as segment beats
 static void queue_completions(uint8_t tag, uint64_t addr, int bytes) {
+  if (tag_busy[tag])
+    tlp_violations.push_back("MRd tag " + std::to_string(tag) +
+                             " reused while outstanding");
+  HostRead hr;
+  hr.tag = tag;
+  hr.ready = cycle + cpl_lat + (cpl_jit ? (int)(tb_rand() % cpl_jit) : 0);
   int remaining = bytes;
   uint64_t a = addr;
   for (int n :
@@ -102,6 +158,7 @@ static void queue_completions(uint8_t tag, uint64_t addr, int bytes) {
     for (int i = 0; i < dws; i++)
       pl.push_back(rtile::mem_read_dw(host_mem, (a & ~3ULL) + 4 * i));
     int nbeats = (dws + 7) / 8;
+    std::vector<RxBeat> cpl;
     for (int bt = 0; bt < nbeats; bt++) {
       RxBeat b;
       if (bt == 0) {
@@ -115,12 +172,21 @@ static void queue_completions(uint8_t tag, uint64_t addr, int bytes) {
       for (int i = 0; i < 8 && bt * 8 + i < dws; i++)
         b.data[i] = pl[bt * 8 + i];
       b.eop = (bt == nbeats - 1);
-      rx_beats.push_back(b);
-      rx_pushed++;
+      cpl.push_back(b);
     }
+    hr.cpls.push_back(cpl);
     a += n;
     remaining -= n;
   }
+  if (cpl_lat == 0 && cpl_jit == 0 && !cpl_reorder) {
+    for (auto &c : hr.cpls)
+      queue_cpl(c);
+    return;
+  }
+  tag_busy[tag] = true;
+  host_reads.push_back(hr);
+  if ((int)host_reads.size() > max_reads_in_flight)
+    max_reads_in_flight = host_reads.size();
 }
 
 // One TLP the DUT transmitted (assembled from its TX beats)
@@ -229,6 +295,7 @@ void tick() {
     trace->dump(cycle * 10 + 5);
   cycle++;
 
+  host_read_step();
   // Present the next completion beat only when the bridge accepts it
   if (!rx_beats.empty() && dut->rx_st_ready) {
     drive_rx(rx_beats.front());
@@ -489,10 +556,21 @@ int main(int argc, char **argv) {
     dut->trace(trace, 99);
     trace->open("pcie_axi_tb.vcd");
   }
+  // Host read model for the whole run (default: immediate, in order)
+  if (const char *e = getenv("TB_CPL_LAT"))
+    cpl_lat = atoi(e);
+  if (const char *e = getenv("TB_CPL_JIT"))
+    cpl_jit = atoi(e);
+  if (const char *e = getenv("TB_CPL_REORDER"))
+    cpl_reorder = atoi(e);
+  if (cpl_lat || cpl_jit || cpl_reorder)
+    printf("Host reads: latency %d + jitter %d cycles, reorder %d\n", cpl_lat,
+           cpl_jit, cpl_reorder);
 
   // Init
   dut->clk = 0;
   dut->rst_n = 0;
+  dut->rx_fifo_ovf = 0; // no rx_seg_fifo in this testbench
   for (int i = 0; i < 4; i++)
     dut->rx_st_hdr[i] = 0;
   for (int i = 0; i < 8; i++)
@@ -636,7 +714,7 @@ int main(int argc, char **argv) {
   for (int i = 0; i < 5; i++)
     tick();
   send_mwr(0x0000, 0x1); // start H2C
-  for (int i = 0; i < 100; i++)
+  for (int i = 0; i < 100 + lat_pad(); i++)
     tick();
   send_mrd(0x1200, 0x30); // Read from RAM at 0x1200
   if (wait_cpld(0x30, 0xDEADBEEF12345678)) {
@@ -1190,7 +1268,7 @@ test13:
     host_mem[0xB0000000] = 0x1234;
     size_t log0 = mwr_log.size();
     dma_start(0xB0000000, 0x1600, 8, 0x5); // H2C + irq_en
-    for (int i = 0; i < 300; i++)
+    for (int i = 0; i < 300 + lat_pad(); i++)
       tick();
     ok &= find_msi(log0) < 0;
     uint32_t pba = 0;
@@ -1220,7 +1298,7 @@ test13:
     msix_program(0, 0x00000001FEE03000ULL, 0x99, false);
     size_t log0 = mwr_log.size();
     dma_start(0xB0000000, 0x1600, 8, 0x1); // H2C, irq_en=0
-    for (int i = 0; i < 300; i++)
+    for (int i = 0; i < 300 + lat_pad(); i++)
       tick();
     bool none = true;
     for (size_t i = log0; i < mwr_log.size(); i++)
@@ -1228,7 +1306,7 @@ test13:
     ok &= none;
     dma_start(0xB0000000, 0x1600, 8, 0x5); // H2C + irq_en
     const MwrLog *e = nullptr;
-    for (int i = 0; i < 300 && !e; i++) {
+    for (int i = 0; i < 300 + lat_pad() && !e; i++) {
       tick();
       for (size_t j = log0; j < mwr_log.size(); j++)
         if (mwr_log[j].addr == 0x00000001FEE03000ULL)
@@ -1248,7 +1326,8 @@ test13:
   }
 
   // Test 18: Address decode - 0x8000 no longer aliases DMA, unmapped reads 0
-  //          (0x9000 is the DDR test block, 0xA000 is unmapped)
+  //          (0x9000 is the DDR test block, 0xA000 the PCIe status page,
+  //          0xB000 up unmapped)
   printf("Test 18: Address decode (MSI-X region, unmapped space)\n");
   {
     bool ok = true;
@@ -1258,14 +1337,21 @@ test13:
     send_mwr(0x8010, 0xFFFFFFFF00000000ULL); // table[1] addr, not DMA
     for (int i = 0; i < 10; i++)
       tick();
-    send_mwr(0xA000, 0xDEADDEADDEADDEADULL); // unmapped: ignored
+    send_mwr(0xB000, 0xDEADDEADDEADDEADULL); // unmapped: ignored
+    for (int i = 0; i < 10; i++)
+      tick();
+    send_mwr(0xA010, 0xDEADDEADDEADDEADULL); // status page: read-only
     for (int i = 0; i < 10; i++)
       tick();
     uint64_t q = 0;
     send_mrd(0x0010, 0x67);
     ok &= wait_cpld_any(0x67, &q) && q == 0x1122334455667788ULL;
-    send_mrd(0xA000, 0x68);
+    send_mrd(0xB000, 0x68);
     ok &= wait_cpld_any(0x68, &q) && q == 0;
+    send_mrd(0xA010, 0x6B); // CAPS: MAX_RD, a power of 2 from 1 to 64
+    ok &= wait_cpld_any(0x6B, &q) && q >= 1 && q <= 64 && !(q & (q - 1));
+    send_mrd(0xA040, 0x6C); // status page, unused offset
+    ok &= wait_cpld_any(0x6C, &q) && q == 0;
     send_mrd(0xF008, 0x69);
     ok &= wait_cpld_any(0x69, &q) && q == 0;
     // 0x9000: DDR test STATUS: PLL, reset done, cal_success (local / AFI)
@@ -1356,7 +1442,7 @@ test13:
     ok &= wait_cpld_any(0x73, &seq0);
     size_t log0 = mwr_log.size();
     dma_start(0x1B0000000ULL, 0x1780, 8, 0xD); // start + H2C + irq + wb
-    for (int i = 0; i < 400 && find_msi(log0) < 0; i++)
+    for (int i = 0; i < 400 + lat_pad() && find_msi(log0) < 0; i++)
       tick();
     int msi = find_msi(log0), wb_idx = -1;
     for (size_t j = log0; j < mwr_log.size(); j++)
@@ -1827,7 +1913,7 @@ test13:
       }
     }
 
-    // Test 30: finite TX credits (re-init), status register 0x40
+    // Test 30: finite TX credits (re-init), status register 0xA000
     printf("Test 30: finite TX credits\n");
     {
       bool ok = true;
@@ -1852,14 +1938,14 @@ test13:
       gcpl.hdr = 2;
       gcpl.data = 8; // two 64 B CplDs
       printf("    before re-init: early=%lu\n",
-             (unsigned long)(bar_read(0x0048) & 0xFFFF));
+             (unsigned long)(bar_read(0xA008) & 0xFFFF));
       ok &= reinit(gp, gnp, gcpl, 300);
-      uint64_t st0 = bar_read(0x0040);
+      uint64_t st0 = bar_read(0xA000);
       auto fld = [&](int t) { return (st0 >> (t * 20)) & 0xFFFFF; };
       // P and NP: done_h, done_d set, inf clear; P holds 2 hdr / 40 data
       bool st_ok = ((fld(0) >> 16) == 0xC) && ((fld(0) >> 10 & 0x3F) == 2) &&
                    ((fld(0) & 0x3FF) == 40) && ((fld(1) >> 16) == 0xC);
-      printf("    status 0x40 = 0x%016lx (P: hdr %lu data %lu)\n",
+      printf("    status 0xA000 = 0x%016lx (P: hdr %lu data %lu)\n",
              (unsigned long)st0, (unsigned long)(fld(0) >> 10 & 0x3F),
              (unsigned long)(fld(0) & 0x3FF));
       ok &= st_ok;
@@ -1873,9 +1959,9 @@ test13:
         ok &= a && b && c;
       }
       ok &= check_tlps("finite credits");
-      uint64_t early = bar_read(0x0048) & 0xFFFF;
+      uint64_t early = bar_read(0xA008) & 0xFFFF;
       ok &= reinit(inf, inf, inf, 0);
-      uint64_t st1 = bar_read(0x0040);
+      uint64_t st1 = bar_read(0xA000);
       ok &= ((st1 >> 16) & 0xF) == 0xF; // P: done_h, done_d, inf_h, inf_d
       ok &= xfer(true, 0x1D0000000ULL, 0x1000, 4096, 0, why);
       ok &= check_tlps("infinite again");
@@ -2037,9 +2123,76 @@ test13:
         fail++;
       }
     }
+
+    // Test 33: host reads in flight. With host latency and reordered
+    // completions, an H2C keeps min(MAX_RD, reads of the transfer) reads
+    // in flight and still lands byte-exact (CAPS at 0xA010 = MAX_RD)
+    printf("Test 33: H2C with reads in flight, reordered completions\n");
+    {
+      bool ok = true;
+      uint64_t caps = bar_read(0xA010);
+      int lat0 = cpl_lat, jit0 = cpl_jit, ro0 = cpl_reorder;
+      int max0 = max_reads_in_flight;
+      uint64_t ooo0 = reads_out_of_order;
+      cpl_lat = 400;
+      cpl_jit = 200;
+      cpl_reorder = 1;
+      struct {
+        uint64_t h;
+        uint32_t l, len;
+      } cases[] = {{0x1B0002000ULL, 0x1000, 4096},
+                   {0x1B0004005ULL, 0x1005, 3000}};
+      for (auto &c : cases) {
+        max_reads_in_flight = 0;
+        size_t mr0 = mrd_log.size();
+        std::string why;
+        bool r = xfer(false, c.h, c.l, c.len, 0, why);
+        r &= check_tlps("reads in flight");
+        int reads = (int)(mrd_log.size() - mr0);
+        int exp = reads < (int)caps ? reads : (int)caps;
+        r &= max_reads_in_flight == exp;
+        printf("    %u B: %d reads, at most %d in flight (exp %d) %s\n", c.len,
+               reads, max_reads_in_flight, exp, why.c_str());
+        ok &= r;
+        if (max_reads_in_flight > max0)
+          max0 = max_reads_in_flight;
+      }
+      // more than one read in flight: the host must have reordered some
+      ok &= caps == 1 || reads_out_of_order > ooo0;
+      ok &= host_reads.empty();
+      // debug counters (0xA028 / 0xA030): every MRd counted, no CplD dropped
+      // or without data, no bad status, no RX FIFO overflow
+      uint64_t cnt = bar_read(0xA028), d3 = bar_read(0xA030);
+      ok &= (d3 >> 32) == (uint64_t)mrd_log.size();
+      ok &= (cnt & 0xFFFFFFFFULL) == 0 && (d3 & 0xFFFFFFFFULL) == 0;
+      printf("    debug: %lu MRds (tb saw %zu), %lu CplD headers, dropped %lu, "
+             "no data %lu, bad status %lu\n",
+             (unsigned long)(d3 >> 32), mrd_log.size(),
+             (unsigned long)(cnt >> 32), (unsigned long)((cnt >> 16) & 0xFFFF),
+             (unsigned long)(cnt & 0xFFFF),
+             (unsigned long)((d3 >> 16) & 0xFFFF));
+      cpl_lat = lat0;
+      cpl_jit = jit0;
+      cpl_reorder = ro0;
+      max_reads_in_flight = max0;
+      if (ok) {
+        printf("  [OK] PASS (MAX_RD %lu, %lu CplDs out of request order)\n",
+               (unsigned long)caps, (unsigned long)(reads_out_of_order - ooo0));
+        pass++;
+      } else {
+        printf("  [X] FAIL\n");
+        fail++;
+      }
+    }
   }
 
 done:
+  if (cpl_lat || cpl_jit || cpl_reorder)
+    printf(
+        "\nHost reads: at most %d in flight, %lu CplDs out of request order, "
+        "%zu still open\n",
+        max_reads_in_flight, (unsigned long)reads_out_of_order,
+        host_reads.size());
   printf("\n=== Results: %d passed, %d failed ===\n", pass, fail);
 
   if (trace) {

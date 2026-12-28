@@ -3,6 +3,10 @@
 Rules and context for AI agents (Kiro, Claude, others) working on this
 repo. `CLAUDE.md` points here; keep one source.
 
+**If `AGENTS.local.md` exists, read it too.** It holds the details of the
+local machines (hosts, paths, device addresses, lab conventions, quirks)
+and is not in git. This file stays generic.
+
 ## Project
 
 PCIe-to-AXI bridge with a DMA engine, MSI-X, a completion write-back
@@ -21,15 +25,13 @@ R-Tile dev kit (DK-DEV-AGI027-RA, part `AGIB027R29A1E1VB`). Start with
 ## Working rules
 
 - **Never commit, amend or push without asking**, every time.
-- **Push to GitHub**: `git@github.com:jay27111995/rtile-pcie-axi-dma.git`.
-  The local `origin` may point at an unrelated Gerrit repo; do not push
-  there and do not change git config without asking.
+- **Push only to the project's own remote** (named in `AGENTS.local.md`);
+  never change git config without asking.
 - **Format every changed file** before saying you are done:
-  - SV: `verible-verilog-format --inplace <file>` (`module load
-    verible/0.0-3752-g8b64887e`, or `~/bin/verible-verilog-format` on the
-    fpga machine)
+  - SV: `verible-verilog-format --inplace <file>`
   - C/C++: `clang-format -i <file>`
-  - shell: `shfmt -w <file>` (where installed)
+  - shell: `shfmt -i 4 -w <file>` (`build_fpga.sh`: `shfmt -i 2 -ci -w`),
+    the indent each script already uses
 - **Throughput in MB/s** (decimal), with size, iterations and NUMA pinning.
 - **Hardware step by step (n-1)**: first the existing checks still pass,
   then the new feature, smallest case first.
@@ -41,30 +43,29 @@ R-Tile dev kit (DK-DEV-AGI027-RA, part `AGIB027R29A1E1VB`). Start with
 
 ```bash
 cd tb
-./run.sh                                   # integration, 32 tests (34 checks), DMA_W=512
+./run.sh                                   # integration, 33 tests (35 checks), DMA_W=512, DMA_RD=1
 for w in 64 128 256 1024; do DMA_W=$w ./run.sh; done
+for rd in 8 32; do DMA_RD=$rd ./run.sh; DMA_RD=$rd TB_CPL_LAT=400 TB_CPL_JIT=200 TB_CPL_REORDER=1 ./obj_dir/tb_rtile; done
 ./run_ddr.sh                               # ddr_test + ddr_axi + ddr4_ctrl, 37 checks
 ./run_ctrl.sh                              # ddr4_ctrl random traffic, afi_wlat 1/2/3
 ./run_tests.sh                             # regression + benchmarks
-verilator --lint-only -Wall --top-module top -GDMA_DATA_W=512 -I../rtl ../rtl/*.sv
+verilator --lint-only -Wall --unroll-count 256 --top-module top -GDMA_DATA_W=512 \
+    -I../rtl ../rtl/rtile_pkg.sv $(ls ../rtl/*.sv | grep -v rtile_pkg)
 ```
 
 A new RTL file goes into `tb/run.sh`, `tb/run_tests.sh`,
 `tb/build_sim_server.sh`, the unit test scripts that need it and
-`fpga/bridge_hw.tcl`. Verilator is on the fpga machine, not the dev host.
+`fpga/bridge_hw.tcl`.
 
 Timing checks that guard the DDR4 model (`tb/ddr4_model.h`) must stay
 mutation-tested: setting a controller timing parameter too short has to
 fail a test.
 
-## FPGA machine
+## Build
 
-- ssh alias `fpga`; repo at `~/rtile-pcie-axi-dma`. Sync with `git pull`
-  (stash local changes first), not rsync.
-- Quartus: after a reboot `sudo mount -t nfs 10.255.2.11:/opt/ALTERA
-  /opt/ALTERA`, then `source /opt/common/bin/quartus25.3.1_init.sh`.
-- Build: `./build_fpga.sh <revid> [width]` (about 55 min; revid = next
-  free hex, shown as the PCI revision). The SOF lands in the repo root.
+- `./build_fpga.sh <revid> [width]` with the Quartus 25.3.1 environment
+  loaded (about 55 min; revid = next free hex, shown as the PCI
+  revision). The SOF lands in the repo root.
 - After every build check, before loading:
   - `build/output_files/pcie_bridge.sta.rpt`: Setup, Hold, Recovery,
     Removal and DDR summaries all `Pass` (core 500 MHz is tight; fix the
@@ -73,42 +74,44 @@ fail a test.
     Quartus turns a signal used before its declaration into an implicit
     1-bit net (build 0x33). Declare before use.
 
-### Loading a SOF (raw commands, one by one, no scripts)
+## Loading a SOF and hardware checks
 
-The board is shared:
-1. Book: `[ -e /var/lock/BOOKED ] || echo $USER > /var/lock/BOOKED`, check
-   the owner is you.
-2. Kernel 7.0: `echo on | sudo tee /sys/bus/pci/devices/0000:b0:02.0/power/control`
-   (else the root port runtime-suspends and the rescan restores Link
-   Disable; the endpoint never appears).
-3. `echo 1 | sudo tee /sys/bus/pci/devices/0000:b1:00.0/remove`
-4. `sudo setpci -s 0000:b0:02.0 CAP_EXP+0x10.B=0x50` (link disable)
+`PCIE_EP` = the FPGA endpoint (`lspci -D -d 1234:cafe`), `PCIE_RP` = its
+root port. Raw commands, one by one (docs 8.4):
+
+1. Book the board if it is shared (lab convention in `AGENTS.local.md`).
+2. `echo on | sudo tee /sys/bus/pci/devices/$PCIE_RP/power/control`
+   (kernels that runtime-suspend an empty root port would restore Link
+   Disable on the rescan; the endpoint never appears).
+3. `echo 1 | sudo tee /sys/bus/pci/devices/$PCIE_EP/remove`
+4. `sudo setpci -s $PCIE_RP CAP_EXP+0x10.B=0x50` (link disable)
 5. `quartus_pgm -c 1 -m jtag -o "p;<sof>@1"`
-6. `sudo setpci -s 0000:b0:02.0 CAP_EXP+0x10.B=0x40` (link enable)
-7. `echo 1 | sudo tee /sys/bus/pci/rescan`; `lspci -s b1:00.0` shows
+6. `sudo setpci -s $PCIE_RP CAP_EXP+0x10.B=0x40` (link enable)
+7. `echo 1 | sudo tee /sys/bus/pci/rescan`; `lspci -s $PCIE_EP` shows
    `rev <revid>`
 8. `sudo modprobe vfio-pci`; `echo vfio-pci | sudo tee
-   /sys/bus/pci/devices/0000:b1:00.0/driver_override`; `echo 0000:b1:00.0
-   | sudo tee /sys/bus/pci/drivers/vfio-pci/bind`
-9. When done: `rm /var/lock/BOOKED` (own booking only).
+   /sys/bus/pci/devices/$PCIE_EP/driver_override`; `echo $PCIE_EP | sudo
+   tee /sys/bus/pci/drivers/vfio-pci/bind`
+9. Release the booking when done.
 
-The link trains at Gen4 x16 (16 GT/s, host Ice Lake root port
-`0000:b0:02.0`). Pin benchmarks to NUMA node 1 (`numactl -N 1 -m 1`).
-
-### Hardware checks (host/, after `./build.sh`)
+Hardware checks (`host/`, after `./build.sh`), pinned to the endpoint's
+NUMA node for throughput:
 
 ```bash
-sudo ./dump_debug 0000:b1:00.0 test
-sudo ./dma_test 0000:b1:00.0 all
-sudo ./dma_test 0000:b1:00.0 irq
-sudo ./dump_debug 0000:b1:00.0 ddr status | rw | sweep
-sudo ./dump_debug 0000:b1:00.0 ddr test 0 134217728 <seed>   # 8 GB
-sudo ./dma_test 0000:b1:00.0 ddr <size> <iters>               # DMA_TEST_OFFSET, DMA_TEST_DDR
-sudo dmesg | grep -i aer                                      # none expected
+sudo ./dump_debug $PCIE_EP test
+sudo ./dma_test $PCIE_EP all
+sudo ./dma_test $PCIE_EP irq
+sudo ./dump_debug $PCIE_EP ddr status | rw | sweep
+sudo ./dump_debug $PCIE_EP ddr test 0 134217728 <seed>   # 8 GB
+sudo ./dma_test $PCIE_EP ddr <size> <iters>               # DMA_TEST_OFFSET, DMA_TEST_DDR
+sudo dmesg | grep -i aer                                  # none expected
 ```
 
 ## Docs
 
+- No local paths, host names, user names or device addresses in
+  anything tracked by git (docs, README, this file): write the generic
+  step and keep the specifics in `AGENTS.local.md`.
 - `docs/README.md` is the table of contents. Chapters are numbered;
   every block (PCIe bridge, DMA engine, DDR4, debug) has a folder with
   `spec.md` (what it does, as seen from outside: interfaces, registers,
@@ -125,7 +128,6 @@ sudo dmesg | grep -i aer                                      # none expected
   into the spec.
 - Update the register tables in the spec when a register changes, and the
   test counts in `README.md` when tests change.
-- Charts: `docs/perf/throughput.csv` -> `docs/perf/plot.py` -> SVG
-  (`module load python/3.11.5 python/3.11-addons-matplotlib-3.9.0`).
-  Update the CSV with the tables in chapter 9 and regenerate.
+- Charts: `docs/perf/throughput.csv` -> `docs/perf/plot.py` -> SVG (needs
+  matplotlib). Update the CSV with the tables in chapter 9 and regenerate.
 - Diagrams: Mermaid only, no ASCII art (directory trees are fine).

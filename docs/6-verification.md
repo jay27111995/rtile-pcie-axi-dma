@@ -9,7 +9,7 @@ the dev host.
 | Level | What | Where |
 |-------|------|-------|
 | 1. Unit | one module or model against its own testbench | `tb/run_*.sh` (6.2) |
-| 2. Integration | `top` with the R-Tile and DDR4 models, 32 tests, every DMA width | `tb/run.sh` (6.3) |
+| 2. Integration | `top` with the R-Tile and DDR4 models, 33 tests, every DMA width | `tb/run.sh` (6.3) |
 | 3. Co-simulation | the real host tools against `top` over a socket | `tb/sim_server` (6.5) |
 | 4. Regression | everything plus benchmarks | `tb/run_tests.sh` |
 | 5. Hardware | n-1 checks, then the new feature, on the board | [8.5](8-build-and-bringup.md#85-hardware-checks) |
@@ -23,7 +23,8 @@ cd tb
 ./run.sh && for w in 64 128 256 1024; do DMA_W=$w ./run.sh; done
 ./run_ddr.sh && ./run_ctrl.sh
 ./run_tests.sh
-verilator --lint-only -Wall --top-module top -GDMA_DATA_W=512 -I../rtl ../rtl/*.sv
+verilator --lint-only -Wall --unroll-count 256 --top-module top -GDMA_DATA_W=512 \
+    -I../rtl ../rtl/rtile_pkg.sv $(ls ../rtl/*.sv | grep -v rtile_pkg)
 ```
 
 ## 6.2 Unit tests
@@ -34,9 +35,9 @@ verilator --lint-only -Wall --top-module top -GDMA_DATA_W=512 -I../rtl ../rtl/*.
 | `run_ddr.sh` | `ddr_test` + `ddr_axi` + `ddr4_ctrl`: calibration handover, single bursts at corner addresses, pattern test with refresh, error reporting (corrupted burst, wrong seed, read timeout), AFIFREQ, DMA port (partial strobes, more lines than the FIFO, read after write), core reset during DMA-port traffic, every command against the DDR4 rules | 37 |
 | `run_msix_table.sh` | `msix_table`: reset state, DW-granular programming, mask / PBA, unprogrammed vector, backpressure, priority, coalescing, read-only PBA | 9 |
 | `run_crdt.sh` | `rtile_crdt`: RX init, TX credits (init, finite / infinite, consume / return, before init, re-init) | 13 |
-| `run_rx_fifo.sh` | `rx_seg_fifo`: worst-case readyLatency source, single- and multi-segment TLPs | 6 |
+| `run_rx_fifo.sh` | `rx_seg_fifo`: worst-case readyLatency source, single- and multi-segment TLPs, drain rate | 7 |
 | `run_rtile_model.sh` | `tb/rtile_model.h` itself (g++ only, see below) | 44 |
-| `run_dma_burst_test.sh` | `dma_engine` with simulated host and local memory, burst lengths 1 / 4 / 8 / 16 | 13 |
+| `run_dma_burst_test.sh` | `dma_engine` with simulated host and local memory, burst lengths 1 / 4 / 8 / 16; `DMA_RD=<n>` sets the host reads in flight | 13 |
 | `run_burst_test.sh` | `axi_ram` bursts of 1-32 beats (`tb_axi_ram_burst.cpp`) | 8 |
 
 R-Tile model unit test, details:
@@ -72,8 +73,8 @@ cd tb
 DMA_W=64 ./run.sh        # 64, 128, 256, 512, 1024
 ```
 
-Runs 32 tests (34 checks: 11 and 13 have two) (`DMA_W=64|128|256|512|1024 ./run.sh`, default 512, sets the
-DMA datapath width, see [3.3](3-dma-engine/datapath-width.md)):
+Runs 33 tests (35 checks: 11 and 13 have two) (`DMA_W=64|128|256|512|1024 ./run.sh`, default 512, sets the
+DMA datapath width, see [3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)):
 1. RAM write/read
 2. RAM multiple addresses
 3. Debug register read
@@ -91,7 +92,7 @@ DMA datapath width, see [3.3](3-dma-engine/datapath-width.md)):
 15. CplD Length / Byte Count / Lower Address (multi-CplD, odd length)
 16. MSI-X mask and Pending Bit Array
 17. irq_en gating and 64-bit MSI-X address (4DW header)
-18. Address decode (MSI-X region, unmapped space)
+18. Address decode (MSI-X region, PCIe status page, unmapped space)
 19. C2H completion write-back (record after all data MWrs, wb_seq)
 20. H2C write-back + MSI-X ordering (data, record, interrupt)
 21. Write-back disabled (no record, n-1 behaviour)
@@ -108,13 +109,31 @@ DMA datapath width, see [3.3](3-dma-engine/datapath-width.md)):
     4 / 16 / 33 / 64 / 100 (clamped to 64)
 29. TX backpressure: `tx_st_ready` low 40 % of cycles inside multi-beat TLPs
 30. Finite TX credits after a credit re-init (P: 2 headers / 40 data, one
-    512 B MWr at a time; NP 1; CPL 2 / 8), status register 0x40, back to
+    512 B MWr at a time; NP 1; CPL 2 / 8), status register 0xA000, back to
     infinite
 31. Host and local addresses in different lanes of a wide beat (host lane
     0-7 x local lane 0-7, byte offsets 0 / 3, 1 B - 1000 B, both
     directions) and the write-back record in all 8 lanes
 32. DMA to and from DDR4 (local bit 33): H2C and C2H, 1 B - 64 KB, host
     and local lanes differ, 16 guard bytes, no DDR4 timing violation
+33. H2C with reads in flight: host latency 400 + up to 200 cycles,
+    completions reordered between tags, 4096 B and 3000 B (unaligned)
+    byte-exact; at most min(`MAX_RD`, reads) in flight, `MAX_RD` from CAPS
+    (0xA010)
+
+Host read model: `TB_CPL_LAT=<cycles>`, `TB_CPL_JIT=<cycles>` and
+`TB_CPL_REORDER=1` delay every host read and let the host send the CplDs
+of different tags in random order (one tag's CplDs stay in address order);
+a tag reused while its read is open is a TLP rule violation. Default 0:
+completions at once, in order. Run the whole suite with them and with
+`DMA_RD=<n>` (reads in flight, [3.1.2.3](3-dma-engine/spec.md#3123-max_rd-host-reads-in-flight)):
+
+```bash
+for rd in 1 8 32; do
+  DMA_RD=$rd ./run.sh
+  DMA_RD=$rd TB_CPL_LAT=400 TB_CPL_JIT=200 TB_CPL_REORDER=1 ./obj_dir/tb_rtile
+done
+```
 
 Every TLP the design sends goes through the checker in `tb/rtile_model.h`
 (MPS, 512 B limit, read request size, 4 KB, byte enables, 3DW/4DW format)

@@ -5,17 +5,13 @@ checks, and the development workflow around them.
 
 ## 8.1 Prerequisites
 
-- Intel Quartus Prime Pro 25.3.1 (Agilex 7 R-Tile), on the FPGA machine
-  (ssh alias `fpga`, repo at `~/rtile-pcie-axi-dma`)
+- Intel Quartus Prime Pro 25.3.1 (Agilex 7 R-Tile) on the machine with
+  the board
 - JTAG cable to the board (cable 1)
 - Verilator for the simulations (also on the FPGA machine)
 
-Quartus lives on an NFS share that is not mounted after a reboot:
-
-```bash
-sudo mount -t nfs 10.255.2.11:/opt/ALTERA /opt/ALTERA
-source /opt/common/bin/quartus25.3.1_init.sh
-```
+Load the Quartus 25.3.1 environment (`quartus_sh`, `quartus_pgm`,
+`qsys-generate` in the `PATH`) before building or programming.
 
 ## 8.2 Building
 
@@ -25,17 +21,20 @@ it becomes the PCIe Revision ID, `lspci ... (rev 3c)`):
 ```bash
 ./build_fpga.sh 0x3C          # DMA datapath width 512 (default)
 ./build_fpga.sh 0x3C 64       # 64-bit DMA datapath
+./build_fpga.sh 0x3C 512 8    # 512 bits, 8 host reads in flight
 ```
 
 The optional second argument sets the DMA datapath width (64, 128, 256,
-512, 1024; [3.3](3-dma-engine/datapath-width.md)). It is added to the
+512, 1024; [3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)). It is added to the
 build's qsf as `VERILOG_MACRO "DMA_DATA_W=<width>"` and appears in the SOF
-name.
+name. The optional third sets the host reads in flight (1..64, power of
+2, default 1; [3.1.2.3](3-dma-engine/spec.md#3123-max_rd-host-reads-in-flight)),
+`VERILOG_MACRO "DMA_MAX_RD=<n>"`, SOF name `-rd<n>`.
 
 A build takes about 55 minutes. To keep it running after logout:
 
 ```bash
-setsid nohup ./build_fpga.sh 0x3C > ~/build_0x3C.log 2>&1 < /dev/null &
+setsid nohup ./build_fpga.sh 0x3C > build_0x3C.log 2>&1 < /dev/null &
 ```
 
 The script:
@@ -73,7 +72,7 @@ project_open pcie_bridge
 create_timing_netlist -model slow
 read_sdc
 update_timing_netlist
-report_timing -setup -npaths 30 -detail summary -file /tmp/paths.txt
+report_timing -setup -npaths 30 -detail summary -file paths.txt
 ```
 
 History of every build: [A. Build History](appendix/a-build-history.md).
@@ -81,17 +80,18 @@ History of every build: [A. Build History](appendix/a-build-history.md).
 ## 8.4 Loading a SOF
 
 Programming drops the PCIe link, so the endpoint is removed and the link
-disabled first (else the host sees a surprise link-down). The board is
-shared: book it, run the commands one by one, unbook at the end.
+disabled first (else the host sees a surprise link-down). Run the commands
+one by one.
 
 ```bash
-export PCIE_EP=0000:b1:00.0   # FPGA endpoint
-export PCIE_RP=0000:b0:02.0   # root port above it
+export PCIE_EP=0000:xx:00.0   # FPGA endpoint: lspci -D -d 1234:cafe
+export PCIE_RP=0000:yy:zz.0   # root port above it: lspci -t, or
+                              # basename $(readlink -f /sys/bus/pci/devices/$PCIE_EP/..)
 ```
 
 | Step | Command |
 |------|---------|
-| 1. Book | `[ -e /var/lock/BOOKED ] \|\| echo $USER > /var/lock/BOOKED`, then `cat /var/lock/BOOKED` is you |
+| 1. Book | if the board is shared, book it with the lab's convention |
 | 2. Keep the root port awake (kernel 7.0) | `echo on \| sudo tee /sys/bus/pci/devices/${PCIE_RP}/power/control` |
 | 3. Remove the endpoint | `echo 1 \| sudo tee /sys/bus/pci/devices/${PCIE_EP}/remove` |
 | 4. Disable the link | `sudo setpci -s ${PCIE_RP} CAP_EXP+0x10.B=0x50` |
@@ -100,7 +100,7 @@ export PCIE_RP=0000:b0:02.0   # root port above it
 | 7. Rescan | `echo 1 \| sudo tee /sys/bus/pci/rescan`; `lspci -s ${PCIE_EP}` shows `1234:cafe (rev <revid>)` |
 | 8. Bind vfio-pci | `sudo modprobe vfio-pci`; `echo vfio-pci \| sudo tee /sys/bus/pci/devices/${PCIE_EP}/driver_override`; `echo ${PCIE_EP} \| sudo tee /sys/bus/pci/drivers/vfio-pci/bind` |
 | 9. Check | `sudo lspci -vv -s ${PCIE_EP} \| grep -E "LnkSta:\|MSI-X\|Vector table\|PBA\|Kernel driver"` |
-| 10. Unbook | `rm /var/lock/BOOKED` (own booking only) |
+| 10. Unbook | release the booking |
 
 Step 2: on kernel 7.0 (the FPGA machine since 2026-12-25) the root port
 runtime-suspends once its only device is removed and saves `LnkCtl` with
@@ -136,20 +136,21 @@ Step by step (n-1): first the existing checks on the new build, then the
 new feature, smallest case first. From `host/` after `./build.sh`:
 
 ```bash
-sudo ./dump_debug 0000:b1:00.0 test                  # BAR, RAM, sniffers
-sudo ./dma_test 0000:b1:00.0 all                     # H2C / C2H, byte-exact
-sudo ./dma_test 0000:b1:00.0 irq                     # MSI-X
-sudo ./dump_debug 0000:b1:00.0 ddr status            # calibration, afi_wlat, afi_clk
-sudo ./dump_debug 0000:b1:00.0 ddr rw                # single bursts
-sudo ./dump_debug 0000:b1:00.0 ddr sweep             # bank / row aliasing
-sudo ./dump_debug 0000:b1:00.0 ddr test 0 134217728 0x0123456789ABCDEF   # 8 GB
-DMA_TEST_OFFSET=3 sudo -E ./dma_test 0000:b1:00.0 ddr 4096 3
-sudo numactl -N 1 -m 1 ./dma_test 0000:b1:00.0 ddr 16777216 3            # MB/s
+NODE=$(cat /sys/bus/pci/devices/$PCIE_EP/numa_node)   # for pinned runs
+sudo ./dump_debug $PCIE_EP test                  # BAR, RAM, sniffers
+sudo ./dma_test $PCIE_EP all                     # H2C / C2H, byte-exact
+sudo ./dma_test $PCIE_EP irq                     # MSI-X
+sudo ./dump_debug $PCIE_EP ddr status            # calibration, afi_wlat, afi_clk
+sudo ./dump_debug $PCIE_EP ddr rw                # single bursts
+sudo ./dump_debug $PCIE_EP ddr sweep             # bank / row aliasing
+sudo ./dump_debug $PCIE_EP ddr test 0 134217728 0x0123456789ABCDEF   # 8 GB
+DMA_TEST_OFFSET=3 sudo -E ./dma_test $PCIE_EP ddr 4096 3
+sudo numactl -N $NODE -m $NODE ./dma_test $PCIE_EP ddr 16777216 3            # MB/s
 sudo dmesg | grep -i aer                             # none expected
 ```
 
-Report throughput in MB/s with size, iterations and NUMA pinning (the
-FPGA is on node 1; [9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)).
+Report throughput in MB/s with size, iterations and NUMA pinning to the
+endpoint's node ([9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)).
 
 ## 8.6 Known issues
 
@@ -161,7 +162,10 @@ FPGA is on node 1; [9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)
 ### 8.6.2 Next steps
 
 1. **Multiple outstanding host reads**: H2C is limited to about 0.63 GB/s
-   by one 512 B read at a time ([9.7.2](9-performance.md#972-phase-2-multiple-outstanding-medium))
+   by one 512 B read at a time ([9.7.2](9-performance.md#972-phase-2-multiple-outstanding-medium)).
+   In-order read-ahead (`MAX_RD`) done: 32 reads in flight give 10062 MB/s
+   (0x4D, [9.4.12](9-performance.md#9412-host-reads-in-flight-builds-0x41--0x42--0x47--0x4d));
+   next: H2C / C2H pipelining in the engine (more than one chunk buffer)
 2. **DDR4 look-ahead**: ACT / PRE for later requests while the head waits
    (only helps random access; sequential traffic runs at 90 % of peak)
 3. **DDR4 channel 1** (comp1), same IP and blocks
@@ -191,7 +195,7 @@ FPGA is on node 1; [9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)
 
 | Files | Command |
 |-------|---------|
-| SystemVerilog | `verible-verilog-format --inplace <file>` (`module load verible/0.0-3752-g8b64887e`; `~/bin/verible-verilog-format` on the FPGA machine) |
+| SystemVerilog | `verible-verilog-format --inplace <file>` |
 | C / C++ | `clang-format -i <file>` |
 | Shell | `shfmt -w <file>` |
 

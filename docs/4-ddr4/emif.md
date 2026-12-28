@@ -15,8 +15,8 @@ the DDR4 block is in the [specification](spec.md), the controller in the
 | Timing (preset) | CL 21, CWL 16, tRCD 13.5 ns, tRP 13.5 ns, tRAS 32 ns, tWR 15 ns, tRFC 350 ns, tREFI 7.8 us, tFAW 21 ns, tRRD_S/L 4/6 ck, tCCD_S/L 4/6 ck, tWTR_S/L 3/9 ck, tMRD 8 ck | same |
 | Pins (comp0) | `ddr4_comp_ch0_*` (A[16:0], BA, BG, ACT_n, CS_n, CKE, ODT, PAR, ALERT_n, RESET_n, CK, DQ[71:0], DQS[8:0], DBI_n[8:0]), RZQ `PIN_AV63`, ref clock `clk_ddr4_ch0_p/n` | example `ddr4.qsf` |
 
-The kit's board examples are under
-`/opt/common/docs/altera/agilex-agib027r29a1e1vb/agilex-agib027r29a1e1vb-fpga-revc-v24.3.1b89-v1.0/examples/memory/`.
+The pin assignments and the IP preset come from the memory board example
+(`examples/memory/comp0`) in the dev kit's design package.
 
 Geometry (measured, `ddr sweep` on 0x32): 16 row bits, 2 bank-group bits,
 2 bank bits, as the IP preset. Row address bit 16 is not decoded (row
@@ -36,7 +36,7 @@ IP, `ip/altera/emif/util/enum_defs_family_traits_and_features.tcl`), with
 the separate calibration IP (`emif_cal`) on its `calbus`.
 
 Reference: *External Memory Interfaces Agilex 7 F-Series and I-Series FPGA
-IP User Guide* (UG-20218, `~/kiro_play/docs/ext_mem.pdf`): 3.7 Using a
+IP User Guide* (UG-20218): 3.7 Using a
 Custom Controller with the Hard PHY, 4.2 AFI Signals, 4.3 AFI 4.0 Timing
 Diagrams.
 

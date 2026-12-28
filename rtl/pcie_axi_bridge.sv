@@ -31,7 +31,8 @@ module pcie_axi_bridge
 #(
     parameter int AXI_ADDR_W = 32,
     parameter int AXI_DATA_W = 64,  // BAR (slave) port
-    parameter int M_DATA_W   = 64   // host (master) port: 64..1024
+    parameter int M_DATA_W   = 64,  // host (master) port: 64..1024
+    parameter int MAX_RD     = 1    // host reads in flight (tags): 1..64, power of 2
 ) (
     input logic clk,
     input logic rst_n,
@@ -142,13 +143,16 @@ module pcie_axi_bridge
     input  logic [31:0] msix_data,
 
     // TX credit status for the debug registers (rtile_crdt tx_status)
-    output logic [127:0] tx_crdt_status
+    output logic [127:0] tx_crdt_status,
+    // Host read path state and counters for the debug registers
+    // (pcie_status 0x018-0x030, docs/2-pcie-bridge/spec.md 2.1.7)
+    output logic [255:0] rd_dbg
 );
 
   localparam int MAXB = 64;  // max QWs (8 B) per host TLP = 512 B
   // Host port beats: MQ QWs; a burst starts at its address, lane j of beat k
   // holds request QW k*MQ + j - off (off = address QW mod MQ). The exact QW
-  // count comes on *user (docs/3-dma-engine/datapath-width.md).
+  // count comes on *user (docs/3-dma-engine/mas.md 3.2.6).
   localparam int MQ = M_DATA_W / 64;
   localparam int MLQ = $clog2(MQ);
   initial begin
@@ -240,91 +244,39 @@ module pcie_axi_bridge
   end
 
   //=========================================================================
-  // Host Memory Read (AXI Master AR -> PCIe MRd -> CplD(s) -> AXI Master R)
-  // Supports burst: aruser QWs requested, received as qws*2 DW in CplDs
-  // A CplD arrives as 256-bit segment beats (4 AXI beats each)
+  // Host Memory Read: up to MAX_RD reads in flight
+  // (AXI AR -> PCIe MRd -> CplD(s) -> AXI R, docs/2-pcie-bridge/mas.md 2.2.4)
+  //
+  // Slots 0..MAX_RD-1 form a ring: an AR takes slot alloc_ptr (its MRd tag
+  // is the slot number), the MRd of slot send_ptr is sent next, and R beats
+  // leave from slot ret_ptr, so read data returns in request order. CplDs
+  // of different tags may interleave and arrive in any order (PCIe 6.0
+  // 2.3.1.1; one tag's CplDs stay in address order). Each CplD beat is
+  // written into its tag's part of the read buffer; a slot is free again
+  // once its last R beat has been read from the buffer.
+  //
+  // Read buffer: NB banks of 64-bit QWs (block RAM), bank depth MAX_RD x
+  // NRS rows. Entry q of a slot (= request QW + start lane off) is bank
+  // q mod NB, row q / NB. NB >= 4, so the up to 4 QWs of a CplD beat hit
+  // different banks; NB >= MQ, so the MQ QWs of an R beat do too.
   //=========================================================================
-  logic [63:0] host_mrd_addr;
-  logic [6:0] host_mrd_qws;  // QWs requested (from aruser)
-  logic [5:0] host_mrd_off;  // lane of the first QW on the host port
-  logic signed [8:0] host_mrd_gbase;  // request QW of lane 0 of the next R beat
-  logic [6:0] host_mrd_need;  // QWs that must be written before the next R beat
-  logic [7:0] host_mrd_tag;
-  logic host_mrd_pending;  // Request waiting to be sent
-  logic host_mrd_inflight;  // MRd TLP sent, waiting for CplD(s)
-  logic [7:0] host_mrd_beats_left;  // R beats remaining to send
-  logic [7:0] host_mrd_beats_rcvd;  // CplD beats received so far
-
-  // Buffer for received CplD data (up to 64 QWs = 512 bytes), stored
-  // host-aligned: entry q = request QW + host_mrd_off, so R beat k is
-  // entries k*MQ .. k*MQ+MQ-1 (bank = lane, row = beat; timing: no lane
-  // rotation on the R side). 7-bit QW pointers.
-  localparam int NRB = (MQ == 1) ? MAXB : MAXB / MQ + 1;  // rows
-  localparam int NE = NRB * MQ;  // entries
-  localparam int LNRB = $clog2(NRB);
-  logic [63:0] host_mrd_buf[NE];
-  logic [6:0] host_mrd_q;  // entry of the next received QW (wr_ptr + off)
-  logic [LNRB-1:0] host_mrd_rbk;  // R beat being sent (buffer row)
-  logic [6:0] host_mrd_buf_wr_ptr;  // QWs received (allocated in stage 1)
-  logic [6:0] host_mrd_buf_wr_done;  // QWs written to the buffer (stage 2)
-  // CplD write stage (timing): a received beat is registered here and
-  // written to the buffer in the next cycle
-  logic cplw_valid;
-  logic [6:0] cplw_ptr;
-  logic [2:0] cplw_n;
-  logic [255:0] cplw_data;
-  logic [6:0] cplw_q;  // entry of the beat's first QW
-  // MQ < 4: a bank can take several QWs of one beat, so each entry has its
-  // own enable (mask) and lane select
-  logic [NE-1:0] cplw_we;  // entries written (registered mask, timing)
-  // MQ >= 4: each bank takes at most one QW of a beat: its lane, row and
-  // enable are computed one stage ahead (timing: one 4:1 select per bank)
-  logic [1:0] cplw_bsel[MQ];
-  logic [LNRB-1:0] cplw_brow[MQ];
-  logic [MQ-1:0] cplw_bv;
-  // Write masks for 1..4 QWs at host_mrd_q (only depend on the registered
-  // position; the late QW count just selects one). No wrap: q + n <= NE.
-  logic [NE-1:0] wr_mask[4];
-  always_comb begin
-    for (int k = 0; k < 4; k++) wr_mask[k] = NE'((1 << (k + 1)) - 1) << host_mrd_q;
+  localparam int LMR = (MAX_RD > 1) ? $clog2(MAX_RD) : 1;  // slot index bits
+  localparam logic [LMR-1:0] SMASK = LMR'(MAX_RD - 1);
+  localparam int NB = (MQ > 4) ? MQ : 4;  // banks
+  localparam int LNB = $clog2(NB);
+  localparam int NRS = (MAXB + MQ + NB - 1) / NB;  // rows per slot
+  localparam int LNRS = (NRS > 1) ? $clog2(NRS) : 1;
+  localparam int BD = 1 << (LMR + LNRS);  // bank depth
+  initial begin
+    if (MAX_RD < 1 || MAX_RD > 64 || (MAX_RD & (MAX_RD - 1)) != 0)
+      $error("pcie_axi_bridge: MAX_RD must be a power of 2, 1..64");
   end
 
-  // Completion(s) for the outstanding read: the first beat carries the
-  // header and up to 8 DW, data-only beats continue up to EOP. Completions
-  // may be split at RCB boundaries (PCIe 6.0 2.3.1.1) and arrive in address
-  // order; each beat carries up to 4 QWs.
-  logic cpl_active;  // a CplD for host_mrd_tag is in progress
-  logic [6:0] cpl_qw_left;  // QWs of that CplD not yet received (<= 64)
-  // For the next continuation beat (registers, timing): QWs it carries
-  // (min(left, 4)) and QWs left after it
-  logic [2:0] cpl_cbeat;
-  logic [6:0] cpl_cleft;
-  wire rx_cpl_first = host_mrd_inflight && rx_is_cpld && (cpl_rx_tag == host_mrd_tag);
-  wire rx_cpl_cont = cpl_active && rx_st_dvalid && !rx_st_hvalid;
-  // QWs a CplD carries: Length/2 on the header beat (DMA reads are
-  // QW-aligned, so completions are whole QWs; at most 64 QW here). The
-  // header-beat case depends only on the Length, the continuation case only
-  // on registers; the tag compare just selects (timing).
-  wire [6:0] cplf_avail = rx_len[7:1];
-  wire [2:0] cplf_beat = (cplf_avail > 7'd4) ? 3'd4 : cplf_avail[2:0];
-  wire [6:0] cplf_left = cplf_avail - 7'(cplf_beat);
-  wire [2:0] cplf_nbeat = (cplf_left > 7'd4) ? 3'd4 : cplf_left[2:0];
-  wire [2:0] cplc_nbeat = (cpl_cleft > 7'd4) ? 3'd4 : cpl_cleft[2:0];
-  wire [2:0] cpl_qw_beat = rx_cpl_first ? cplf_beat : cpl_cbeat;
-  wire [NE-1:0] cplf_we = (cplf_beat == 3'd0) ? '0 : wr_mask[cplf_beat[1:0]-2'd1];
-  wire [NE-1:0] cplc_we = (cpl_cbeat == 3'd0) ? '0 : wr_mask[cpl_cbeat[1:0]-2'd1];
-
-  // Track rlast
-  logic host_mrd_rlast_r;
-  assign m_axi_rlast = host_mrd_rlast_r;
-
-  // Registered handshake signals to break timing paths
-  // These add 1 cycle latency but help timing closure at 500 MHz
+  // Registered AR handshake (timing, as before)
   logic        ar_handshake_r;
   logic [63:0] ar_addr_r;
   logic [ 7:0] ar_len_r;
   logic [ 6:0] ar_user_r;
-
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       ar_handshake_r <= 0;
@@ -347,160 +299,323 @@ module pcie_axi_bridge
   wire [6:0] mrd_qws_in = (ar_user_r != 7'd0) ? ((ar_user_r > 7'(MAXB)) ? 7'(MAXB) : ar_user_r) :
                           ((mrd_full_qws > 9'(MAXB)) ? 7'(MAXB) : 7'(mrd_full_qws));
 
-  // R beat gather: lane j = request QW host_mrd_gbase + j; the beat is sent
-  // once every QW of it that belongs to the request has been written. The
-  // per-lane entries and the QW count needed are kept in registers (timing).
-  logic [M_DATA_W-1:0] mrd_rbeat;
-  always_comb begin
-    for (int j = 0; j < MQ; j++) mrd_rbeat[j*64+:64] = host_mrd_buf[int'(host_mrd_rbk)*MQ+j];
+  // Slot state (registers, not RAM: without a reset, 0x48 put s_addr in a
+  // RAM whose output into the MRd header failed by 0.049 ns)
+  (* ramstyle = "logic" *) logic [63:0] s_addr[MAX_RD];
+  (* ramstyle = "logic" *) logic [6:0] s_qws[MAX_RD];  // QWs requested
+  (* ramstyle = "logic" *) logic [5:0] s_off[MAX_RD];  // lane of the first QW on the host port
+  (* ramstyle = "logic" *) logic [7:0] s_beats[MAX_RD];  // R beats (arlen + 1)
+  // entry of the next CplD's first QW (lane + QWs received)
+  (* ramstyle = "logic" *) logic [6:0] s_next[MAX_RD];
+  (* ramstyle = "logic" *) logic [6:0] s_done[MAX_RD];  // QWs written to the buffer
+  logic [MAX_RD-1:0] s_sent;  // MRd sent, CplDs expected
+  logic [LMR:0] alloc_ptr, send_ptr, ret_ptr;
+  wire [LMR-1:0] a_slot = alloc_ptr[LMR-1:0] & SMASK;
+  wire [LMR-1:0] t_slot = send_ptr[LMR-1:0] & SMASK;  // next MRd to send
+  wire [LMR-1:0] h_slot = ret_ptr[LMR-1:0] & SMASK;  // R beats from here
+  wire [LMR:0] occ = alloc_ptr - ret_ptr;
+  // MRd to send, and its header fields, in registers (timing: on 0x44
+  // send_ptr -> compare / 32-way mux -> TX_IDLE decision failed by 0.219
+  // ns). host_mrd_pending is the exact next state; the fields are copied
+  // every cycle and are current again 2 cycles after send_ptr moved or an
+  // AR wrote the slot, before TX_HOST_MRD can use them (TX_IDLE needs
+  // crd_settle after a send, and a new slot needs pending first).
+  logic host_mrd_pending;
+  logic host_mrd_ready_pulse;  // TX handed the MRd of slot t_slot over
+  logic [63:0] host_mrd_addr;
+  logic [6:0] host_mrd_qws;
+  wire [7:0] host_mrd_tag = 8'(t_slot);
+  wire mrd_sent = host_mrd_pending && host_mrd_ready_pulse;
+  wire [LMR:0] alloc_ptr_n = alloc_ptr + (LMR + 1)'(ar_handshake_r);
+  wire [LMR:0] send_ptr_n = send_ptr + (LMR + 1)'(mrd_sent);
+  always_ff @(posedge clk) begin
+    host_mrd_addr <= s_addr[t_slot];
+    host_mrd_qws  <= s_qws[t_slot];
   end
-  wire [6:0] mrd_rbeat_need = host_mrd_need;
-  // QWs needed for the beat whose lane 0 is request QW b: min(qws, b + MQ)
-  function automatic logic [6:0] mrd_need_of(input logic signed [9:0] b, input logic [6:0] qws);
-    logic signed [10:0] e;
-    e = 11'(b) + 11'(MQ);
-    return (e > 11'(qws)) ? qws : 7'(e);
+
+  // Completion(s): the first beat carries the header and up to 8 DW,
+  // data-only beats continue up to EOP; each beat carries up to 4 QWs.
+  // Stage R registers every taken RX beat that may belong to a CplD (tag,
+  // QW counts from Length, EOP, data) before the slot lookup (timing: on
+  // 0x43, 32 slots, rx_seg_fifo output -> tag -> s_recv mux -> add ->
+  // s_recv failed by 0.433 ns). A beat counts only when taken
+  // (rx_st_ready): while TX sends, e.g. the MRd of the next slot, the RX
+  // FIFO holds the beat, and a CplD may be in progress then.
+  logic cr_hdr;  // CplD header beat
+  logic cr_dat;  // data-only beat (a continuation if a CplD is active)
+  logic cr_eop;
+  logic [LMR-1:0] cr_tag;  // slot bits of the tag (cr_oh checks the range)
+  logic [2:0] cr_fbeat;  // QWs on the header beat: min(Length / 2, 4)
+  logic [6:0] cr_fleft;  // QWs after the header beat
+  logic [2:0] cr_fnbeat;  // QWs on the beat after that
+  logic [6:0] cr_fleft2;  // QWs left after that beat
+  logic [6:0] cr_avail;  // QWs of the CplD
+  logic [MAX_RD-1:0] cr_oh;  // tag one-hot (0 for a tag >= MAX_RD)
+  logic [255:0] cr_data;
+  // QWs a CplD carries: Length/2 on the header beat (DMA reads are
+  // QW-aligned, so completions are whole QWs; at most 64 QW here)
+  wire [6:0] cplf_avail = rx_len[7:1];
+  wire [2:0] cplf_beat = (cplf_avail > 7'd4) ? 3'd4 : cplf_avail[2:0];
+  wire [6:0] cplf_left = cplf_avail - 7'(cplf_beat);
+  wire [2:0] cplf_nbeat = (cplf_left > 7'd4) ? 3'd4 : cplf_left[2:0];
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      cr_hdr <= 1'b0;
+      cr_dat <= 1'b0;
+    end else begin
+      cr_hdr <= rx_is_cpld && rx_st_ready;
+      cr_dat <= rx_st_dvalid && !rx_st_hvalid && rx_st_ready;
+    end
+  end
+  always_ff @(posedge clk) begin
+    cr_eop    <= rx_st_eop;
+    cr_tag    <= cpl_rx_tag[LMR-1:0];
+    cr_fbeat  <= cplf_beat;
+    cr_fleft  <= cplf_left;
+    cr_fnbeat <= cplf_nbeat;
+    cr_fleft2 <= cplf_left - 7'(cplf_nbeat);
+    cr_avail  <= cplf_avail;
+    for (int i = 0; i < MAX_RD; i++) cr_oh[i] <= cpl_rx_tag == 8'(i);
+    cr_data <= rx_st_data;
+  end
+
+  // Stage A: the tag selects the slot (one-hot: AND-OR mux, no decode on
+  // the s_next write)
+  wire [LMR-1:0] rt_slot = cr_tag & SMASK;
+  wire rx_tag_ok = |(cr_oh & s_sent);
+  logic [6:0] rt_next;  // s_next of the tag's slot
+  always_comb begin
+    rt_next = '0;
+    for (int i = 0; i < MAX_RD; i++) rt_next |= cr_oh[i] ? s_next[i] : 7'd0;
+  end
+  logic cpl_active;  // a CplD is in progress (its continuation beats follow)
+  logic [LMR-1:0] cpl_slot;  // its slot
+  logic [6:0] cpl_q;  // entry of its next QW
+  // For the next continuation beat (registers, timing): QWs it carries
+  // (min(left, 4)) and QWs left after it
+  logic [2:0] cpl_cbeat;
+  logic [6:0] cpl_cleft;
+  wire rx_cpl_first = cr_hdr && rx_tag_ok;
+  wire rx_cpl_cont = cpl_active && cr_dat;
+  wire [2:0] cplc_nbeat = (cpl_cleft > 7'd4) ? 3'd4 : cpl_cleft[2:0];
+  wire [2:0] cpl_qw_beat = rx_cpl_first ? cr_fbeat : cpl_cbeat;
+  wire [LMR-1:0] cpl_beat_slot = rx_cpl_first ? rt_slot : cpl_slot;
+  wire [6:0] cpl_beat_q = rx_cpl_first ? rt_next : cpl_q;
+
+  // CplD write pipeline (timing): A = beat, slot and entry registered;
+  // B = per-bank lane, row and enable; C = RAM write, s_done updated
+  logic cpla_valid;
+  logic [LMR-1:0] cpla_slot;
+  logic [6:0] cpla_q;
+  logic [2:0] cpla_n;
+  logic [255:0] cpla_data;
+  logic cplw_valid;
+  logic [LMR-1:0] cplw_slot;
+  logic [2:0] cplw_n;
+  logic [255:0] cplw_data;
+  logic [1:0] cplw_bsel[NB];  // CplD lane for bank b
+  logic [LNRS-1:0] cplw_brow[NB];  // row in the slot
+  logic [NB-1:0] cplw_bv;
+
+  // R side: beat rk of the head slot is read from the buffer once all its
+  // QWs are written; a 2-entry queue holds the beats for AXI R.
+  // The head slot's state is copied into registers every cycle and the QWs
+  // beat rk needs are registered (timing: 0x40 failed by 0.342 ns on the
+  // slot mux + compare from ret_ptr to ret_ptr / rk). The copies are used
+  // from the second cycle after the head moved (h_fresh); s_done only grows
+  // while a slot is the head, so a copy one cycle old is conservative.
+  logic [7:0] rk;  // beat of the head slot to fetch next
+  logic h_sent;
+  logic [6:0] h_done, h_qws;
+  logic [5:0] h_off;
+  logic [7:0] h_lastb;  // last beat (arlen)
+  logic [1:0] h_fresh;  // 2'b11: copies and r_need_r belong to this head
+  logic [6:0] r_need_r;  // QWs written that beat rk needs
+  function automatic logic [6:0] beat_need(input logic [7:0] k, input logic [5:0] off,
+                                           input logic [6:0] qws);
+    logic signed [9:0] e;
+    e = 10'((11'(k) + 11'd1) << MLQ) - 10'(off);
+    return (e > 10'(qws)) ? qws : 7'(e);
   endfunction
+  logic [1:0] rq_cnt;  // beats in the R queue
+  logic r_fetch_d;  // a beat was fetched last cycle (data arrives now)
+  wire r_fetch = h_fresh[1] && h_sent && (h_done >= r_need_r) &&
+                 ({1'b0, rq_cnt} + {2'b0, r_fetch_d} < 3'd2);
+  wire r_last = rk == h_lastb;
+  wire r_pop = m_axi_rvalid && m_axi_rready;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       m_axi_arready <= 1;
-      m_axi_rvalid <= 0;
-      m_axi_rresp <= AXI_OKAY;
-      host_mrd_pending <= 0;
-      host_mrd_inflight <= 0;
-      host_mrd_tag <= 0;
-      host_mrd_qws <= 0;
-      host_mrd_off <= 0;
-      host_mrd_gbase <= 0;
-      host_mrd_need <= 0;
-      host_mrd_q <= 0;
-      host_mrd_rbk <= 0;
-      host_mrd_beats_left <= 0;
-      host_mrd_beats_rcvd <= 0;
-      host_mrd_buf_wr_ptr <= 0;
-      host_mrd_rlast_r <= 0;
-      host_mrd_buf_wr_done <= 0;
-      cplw_valid <= 0;
+      alloc_ptr <= '0;
+      send_ptr <= '0;
+      ret_ptr <= '0;
+      s_sent <= '0;
+      host_mrd_pending <= 1'b0;
       cpl_active <= 0;
-      cpl_qw_left <= 0;
+      cpl_slot <= '0;
+      cpl_q <= '0;
       cpl_cbeat <= 0;
       cpl_cleft <= 0;
+      cpla_valid <= 0;
+      cplw_valid <= 0;
+      rk <= '0;
+      r_fetch_d <= 0;
+      h_sent <= 0;
+      h_done <= '0;
+      h_qws <= '0;
+      h_off <= '0;
+      h_lastb <= '0;
+      h_fresh <= '0;
+      r_need_r <= '0;
     end else begin
-      // Accept new read request from AXI master (using registered handshake)
-      if (ar_handshake_r && !host_mrd_pending && !host_mrd_inflight) begin
-        host_mrd_addr <= ar_addr_r;
-        host_mrd_qws <= mrd_qws_in;
-        host_mrd_off <= 6'((ar_addr_r >> 3) & (64'(MQ) - 64'd1));
-        host_mrd_gbase <= -9'(6'((ar_addr_r >> 3) & (64'(MQ) - 64'd1)));
-        host_mrd_need <= mrd_need_of(-10'(6'((ar_addr_r >> 3) & (64'(MQ) - 64'd1))), mrd_qws_in);
-        host_mrd_q <= 7'((ar_addr_r >> 3) & (64'(MQ) - 64'd1));
-        host_mrd_rbk <= 0;
-        host_mrd_pending <= 1;
-        host_mrd_tag <= host_mrd_tag + 1;
-        host_mrd_beats_left <= ar_len_r + 1;
-        host_mrd_beats_rcvd <= 0;
-        host_mrd_buf_wr_ptr <= 0;
-        host_mrd_buf_wr_done <= 0;
+      // AR: room for the handshake of this cycle and the one being
+      // registered (conservative; retires only add room)
+      m_axi_arready <= (occ + (LMR + 1)'(ar_handshake_r) +
+                        (LMR + 1)'(m_axi_arvalid && m_axi_arready)) < (LMR + 1)'(MAX_RD);
+      if (ar_handshake_r) alloc_ptr <= alloc_ptr + 1'b1;
+      host_mrd_pending <= alloc_ptr_n != send_ptr_n;
+
+      // TX sent the MRd of slot t_slot
+      if (mrd_sent) begin
+        s_sent[t_slot] <= 1'b1;
+        send_ptr <= send_ptr + 1'b1;
       end
 
-      // Deassert arready on handshake (combinational path ok - just setting ready)
-      if (m_axi_arvalid && m_axi_arready && !host_mrd_pending && !host_mrd_inflight) begin
-        m_axi_arready <= 0;
-      end
-
-      // TX sent the MRd TLP
-      if (host_mrd_pending && host_mrd_ready_pulse) begin
-        host_mrd_pending  <= 0;
-        host_mrd_inflight <= 1;
-      end
-
-      // Receive CplD beats from the host: up to 4 QWs per beat (written to
-      // the buffer one cycle later, see the write stage below)
-      cplw_valid <= 1'b0;
+      // CplD beat -> stage A; the slot's write position advances now, so
+      // a following CplD of the same tag starts after this one
+      cpla_valid <= 1'b0;
       if (rx_cpl_first || rx_cpl_cont) begin
-        cplw_valid <= 1'b1;
-        host_mrd_buf_wr_ptr <= host_mrd_buf_wr_ptr + 7'(cpl_qw_beat);
-        host_mrd_q <= host_mrd_q + 7'(cpl_qw_beat);
-        host_mrd_beats_rcvd <= host_mrd_beats_rcvd + 8'(cpl_qw_beat);
+        cpla_valid <= 1'b1;
+        cpla_slot <= cpl_beat_slot;
+        cpla_q <= cpl_beat_q;
+        cpla_n <= cpl_qw_beat;
+        cpl_slot <= cpl_beat_slot;
+        cpl_q <= cpl_beat_q + 7'(cpl_qw_beat);
         if (rx_cpl_first) begin
-          cpl_qw_left <= cplf_left;
-          cpl_cbeat   <= cplf_nbeat;
-          cpl_cleft   <= cplf_left - 7'(cplf_nbeat);
-          cpl_active  <= !rx_st_eop && (cplf_left != 7'd0);
+          cpl_cbeat  <= cr_fnbeat;
+          cpl_cleft  <= cr_fleft2;
+          cpl_active <= !cr_eop && (cr_fleft != 7'd0);
         end else begin
-          cpl_qw_left <= cpl_cleft;
-          cpl_cbeat   <= cplc_nbeat;
-          cpl_cleft   <= cpl_cleft - 7'(cplc_nbeat);
-          cpl_active  <= !rx_st_eop && (cpl_cleft != 7'd0);
+          cpl_cbeat  <= cplc_nbeat;
+          cpl_cleft  <= cpl_cleft - 7'(cplc_nbeat);
+          cpl_active <= !cr_eop && (cpl_cleft != 7'd0);
         end
       end
 
-      if (cplw_valid) host_mrd_buf_wr_done <= cplw_ptr + 7'(cplw_n);
+      // Stage B -> C bookkeeping (s_done: slot block below)
+      cplw_valid <= cpla_valid;
 
-      // Output R beats from buffer when available
-      if (host_mrd_inflight && !m_axi_rvalid && host_mrd_buf_wr_done >= mrd_rbeat_need) begin
-        m_axi_rvalid <= 1;
-        host_mrd_rlast_r <= (host_mrd_beats_left == 1);
-      end
-
-      // AXI R handshake complete
-      if (m_axi_rvalid && m_axi_rready) begin
-        m_axi_rvalid <= 0;
-        host_mrd_gbase <= host_mrd_gbase + 9'(MQ);
-        host_mrd_need <= mrd_need_of(10'(host_mrd_gbase) + 10'(MQ), host_mrd_qws);
-        host_mrd_rbk <= host_mrd_rbk + 1'b1;
-        host_mrd_beats_left <= host_mrd_beats_left - 1;
-        host_mrd_rlast_r <= 0;
-
-        // All beats sent - ready for next request
-        if (host_mrd_beats_left == 1) begin
-          host_mrd_inflight <= 0;
-          m_axi_arready <= 1;
-        end
+      // R side
+      r_fetch_d <= r_fetch;
+      h_sent <= s_sent[h_slot];
+      h_done <= s_done[h_slot];
+      h_qws <= s_qws[h_slot];
+      h_off <= s_off[h_slot];
+      h_lastb <= s_beats[h_slot] - 8'd1;
+      r_need_r <= beat_need(r_fetch ? rk + 8'd1 : rk, h_off, h_qws);
+      h_fresh <= (r_fetch && r_last) ? 2'b00 : {h_fresh[0], 1'b1};
+      if (r_fetch) begin
+        if (r_last) begin
+          rk <= '0;
+          s_sent[h_slot] <= 1'b0;
+          ret_ptr <= ret_ptr + 1'b1;
+        end else rk <= rk + 8'd1;
       end
     end
   end
 
-  // Data-only registers without reset (timing: the reset net would reach
-  // thousands of flip-flops at wide DMA_DATA_W; valid flags are reset)
+  // Slot state without reset (timing: 0x46 with 32 slots failed recovery
+  // by 0.108 ns, the core reset reaching ~2000 slot registers). Every field
+  // is set when the slot is allocated; nothing reads a slot before s_sent
+  // (reset) marks it.
   always_ff @(posedge clk) begin
-    // CplD stage: loaded every cycle, only cplw_valid says it holds a beat
-    // (timing: no enable from the CplD decode on these wide registers)
-    cplw_data <= rx_st_data;
-    cplw_ptr  <= host_mrd_buf_wr_ptr;
-    cplw_n    <= cpl_qw_beat;
-    cplw_we   <= rx_cpl_first ? cplf_we : cplc_we;
-    cplw_q    <= host_mrd_q;
-    for (int b = 0; b < MQ; b++) begin
-      int sel;
-      sel = (b - int'(host_mrd_q)) & (MQ - 1);  // lane of cplw_data for bank b
-      cplw_bsel[b] <= 2'(sel);
-      cplw_brow[b] <= LNRB'((int'(host_mrd_q) + sel) >> MLQ);
-      cplw_bv[b]   <= (sel < int'(cpl_qw_beat));
+    if (ar_handshake_r) begin
+      s_addr[a_slot]  <= ar_addr_r;
+      s_qws[a_slot]   <= mrd_qws_in;
+      s_off[a_slot]   <= 6'((ar_addr_r >> 3) & (64'(MQ) - 64'd1));
+      s_beats[a_slot] <= ar_len_r + 8'd1;
+      s_next[a_slot]  <= 7'((ar_addr_r >> 3) & (64'(MQ) - 64'd1));
+      s_done[a_slot]  <= '0;
     end
-    if (host_mrd_inflight && !m_axi_rvalid && host_mrd_buf_wr_done >= mrd_rbeat_need)
-      m_axi_rdata <= mrd_rbeat;
+    // header beat: the next CplD of this tag starts after this whole one
+    if (rx_cpl_first)
+      for (int i = 0; i < MAX_RD; i++) if (cr_oh[i]) s_next[i] <= rt_next + cr_avail;
+    // stage C: QWs written
+    if (cplw_valid) s_done[cplw_slot] <= s_done[cplw_slot] + 7'(cplw_n);
   end
 
-  // CplD write stage: up to 4 QWs at the entries allocated in stage 1
-  if (MQ >= 4) begin : g_cplw_bank
-    // Bank b takes lane cplw_bsel[b] into row cplw_brow[b]
-    always_ff @(posedge clk) begin
-      for (int b = 0; b < MQ; b++)
-      if (cplw_valid && cplw_bv[b])
-        host_mrd_buf[int'(cplw_brow[b])*MQ+b] <= cplw_data[cplw_bsel[b]*64+:64];
-    end
-  end else begin : g_cplw_entry
-    // Entry e takes lane (e - q) mod 4 when its bit in cplw_we is set
-    always_ff @(posedge clk) begin
-      for (int e = 0; e < NE; e++) begin
-        logic [1:0] lane;
-        lane = 2'(e) - cplw_q[1:0];
-        if (cplw_valid && cplw_we[e]) host_mrd_buf[e] <= cplw_data[lane*64+:64];
-      end
+  // Data-only registers without reset (timing: wide; the valid flags are
+  // reset)
+  always_ff @(posedge clk) begin
+    cpla_data <= cr_data;
+    cplw_slot <= cpla_slot;
+    cplw_n    <= cpla_n;
+    cplw_data <= cpla_data;
+    for (int b = 0; b < NB; b++) begin
+      int sel;
+      sel = (b - int'(cpla_q)) & (NB - 1);  // CplD lane for bank b
+      cplw_bsel[b] <= 2'(sel);
+      cplw_brow[b] <= LNRS'((int'(cpla_q) + sel) >> LNB);
+      cplw_bv[b]   <= cpla_valid && (sel < int'(cpla_n));
     end
   end
+
+  // Read buffer banks (block RAM): write from stage C, read for the R side
+  logic [63:0] rbuf[NB][BD];
+  logic [LMR+LNRS-1:0] r_addr[NB];
+  logic [63:0] r_q[NB];
+  logic [LNB-1:0] r_lbank[MQ];  // bank of each R lane (for the fetched beat)
+  always_comb begin
+    for (int b = 0; b < NB; b++) r_addr[b] = '0;
+    for (int j = 0; j < MQ; j++) begin
+      int e;
+      e = int'(rk) * MQ + j;  // entry of lane j of beat rk
+      r_addr[e%NB] = {h_slot, LNRS'(e / NB)};
+    end
+  end
+  always_ff @(posedge clk) begin
+    for (int b = 0; b < NB; b++) begin
+      if (cplw_bv[b]) rbuf[b][{cplw_slot, cplw_brow[b]}] <= cplw_data[cplw_bsel[b]*64+:64];
+      r_q[b] <= rbuf[b][r_addr[b]];
+    end
+    for (int j = 0; j < MQ; j++) r_lbank[j] <= LNB'((int'(rk) * MQ + j) % NB);
+  end
+
+  // R queue: fetched beat (RAM output) in, AXI R out. Registers, not a RAM
+  // (timing: 0x3F failed by 0.080 ns from an inferred RAM's output into the
+  // DMA buffer)
+  (* ramstyle = "logic" *) logic [M_DATA_W-1:0] rq_data[2];
+  (* ramstyle = "logic" *) logic rq_last[2];
+  logic rq_wp, rq_rp;
+  logic r_last_d;
+  logic [M_DATA_W-1:0] r_beat;
+  always_comb begin
+    for (int j = 0; j < MQ; j++) r_beat[j*64+:64] = r_q[r_lbank[j]];
+  end
+  always_ff @(posedge clk) begin
+    if (r_fetch_d) begin
+      rq_data[rq_wp] <= r_beat;
+      rq_last[rq_wp] <= r_last_d;
+    end
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      rq_cnt <= '0;
+      rq_wp <= 1'b0;
+      rq_rp <= 1'b0;
+      r_last_d <= 1'b0;
+    end else begin
+      r_last_d <= r_last;
+      if (r_fetch_d) rq_wp <= !rq_wp;
+      if (r_pop) rq_rp <= !rq_rp;
+      rq_cnt <= rq_cnt + 2'(r_fetch_d) - 2'(r_pop);
+    end
+  end
+  assign m_axi_rvalid = rq_cnt != 2'd0;
+  assign m_axi_rdata  = rq_data[rq_rp];
+  assign m_axi_rlast  = rq_last[rq_rp];
+  assign m_axi_rresp  = AXI_OKAY;
 
   //=========================================================================
   // Host Memory Write (AXI Master AW+W -> PCIe MWr -> AXI Master B)
@@ -673,8 +788,8 @@ module pcie_axi_bridge
 
   tx_state_e tx_state;
 
-  // Pulses to signal host memory request consumed by TX
-  logic host_mrd_ready_pulse;
+  // Pulses to signal host memory request consumed by TX (host_mrd_ready_pulse
+  // is declared with the read path)
   logic host_mwr_ready_pulse;
 
   // BAR completion info (saved from RX)
@@ -1187,6 +1302,55 @@ module pcie_axi_bridge
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) dma_block_r <= 1'b0;
     else dma_block_r <= dma_turn && dma_tx_pending;
+  end
+
+  //=========================================================================
+  // Host read debug (read-only, pcie_status 0x018-0x030): slot pointers and
+  // head state, the s_sent bitmap, and counters of RX completions (CplD
+  // headers taken, dropped for an unknown tag, completions without data,
+  // non-successful status) and MRds sent. Registered; only read by
+  // software after a hang, so a cycle of lag does not matter.
+  //=========================================================================
+  logic [31:0] dbg_cplh, dbg_mrd;
+  logic [15:0] dbg_drop, dbg_nodata, dbg_badst;
+  wire rx_cpl_any = rx_st_hvalid && rx_st_sop && (rx_type == 5'b01010) && rx_st_ready;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      dbg_cplh <= '0;
+      dbg_mrd <= '0;
+      dbg_drop <= '0;
+      dbg_nodata <= '0;
+      dbg_badst <= '0;
+    end else begin
+      if (cr_hdr) dbg_cplh <= dbg_cplh + 1'b1;
+      if (cr_hdr && !rx_tag_ok) dbg_drop <= dbg_drop + 1'b1;
+      if (rx_cpl_any && !has_data(rx_fmt)) dbg_nodata <= dbg_nodata + 1'b1;
+      if (rx_cpl_any && rx_st_hdr[79:77] != 3'b000) dbg_badst <= dbg_badst + 1'b1;
+      if (mrd_sent) dbg_mrd <= dbg_mrd + 1'b1;
+    end
+  end
+  always_ff @(posedge clk) begin
+    rd_dbg[63:0] <= {
+      8'(alloc_ptr),
+      8'(send_ptr),
+      8'(ret_ptr),
+      rk,
+      1'b0,
+      h_done,
+      1'b0,
+      h_qws,
+      1'b0,
+      r_need_r,
+      h_sent,
+      h_fresh,
+      rq_cnt,
+      cpl_active,
+      host_mrd_pending,
+      m_axi_arready
+    };
+    rd_dbg[127:64] <= 64'(s_sent);
+    rd_dbg[191:128] <= {dbg_cplh, dbg_drop, dbg_nodata};
+    rd_dbg[255:192] <= {dbg_mrd, dbg_badst, 16'b0};
   end
 
 endmodule

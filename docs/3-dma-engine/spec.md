@@ -16,6 +16,7 @@ local memory on the FPGA (the 4 KB on-chip RAM or the 8 GB DDR4).
   4 GB - 1 to and from DDR4 hardware-verified (0x3E)
 - Transfers split into chunks of up to 512 bytes, one PCIe request each,
   never crossing a 4 KB host address boundary
+- H2C keeps up to `MAX_RD` host reads in flight (read-ahead)
 - Completion by polling, MSI-X interrupt, or a record written to host memory
 - Configurable datapath width (64 to 1024 bits)
 
@@ -58,16 +59,42 @@ Data width of the local and host ports in bits: 64, 128, 256, 512 or 1024
 (set by `DMA_DATA_W` in `top`, default 512). A beat carries `DW / 64`
 QWs (8-byte words). The register interface stays 64-bit.
 
+| Where | How |
+|-------|-----|
+| Quartus build | `./build_fpga.sh <rev_id> [width]`, default 512; adds `VERILOG_MACRO "DMA_DATA_W=<width>"` to the build's qsf; the SOF name includes `-w<width>` |
+| `fpga/axi_bridge_hw.sv` | `` `DMA_DATA_W `` (default 512) -> parameter `DMA_DATA_W` of `top` |
+| `top` | passes it to the DMA engine (`DW`), the bridge's host port (`M_DATA_W`) and the local RAM (`DATA_W`) |
+| Simulation | `DMA_W=<width> ./run.sh`, `DMA_W=<width> ./build_sim_server.sh` |
+
+Software does not change with the width: register map, `burst_len` and
+the host tools are the same. 64, 256 and 512 bits are hardware-verified
+(builds 0x2F, 0x30, 0x2E); 1024 runs in simulation only.
+
 ### 3.1.2.2 `DEFAULT_BURST_LEN`
 
 Chunk size after reset in QWs: 64 (512 bytes).
+
+### 3.1.2.3 `MAX_RD`: host reads in flight
+
+H2C host reads issued ahead of the local writes: a power of 2 from 1 to
+64 (set by `DMA_MAX_RD` in `top`, default 1; the same value sizes the
+bridge's read slots, bridge spec 2.1.5.1). Read back in the PCIe status
+page `CAPS` (`0xA010`, bridge spec 2.1.7).
+
+| Where | How |
+|-------|-----|
+| Quartus build | `./build_fpga.sh <rev_id> [width] [max_reads]`, default 1; adds `VERILOG_MACRO "DMA_MAX_RD=<n>"`; the SOF name includes `-rd<n>` |
+| `fpga/axi_bridge_hw.sv` | `` `DMA_MAX_RD `` (default 1) -> parameter `DMA_MAX_RD` of `top` |
+| Simulation | `DMA_RD=<n> ./run.sh`, `DMA_RD=<n> ./build_sim_server.sh` |
+
+Software does not change: a transfer behaves the same, only faster.
 
 ## 3.1.3 Interfaces
 
 ### 3.1.3.1 Register slave
 
 AXI-Lite style, 64-bit data, one access at a time, BAR0 offsets
-`0x00`-`0x48` (see 3.1.4). Unknown offsets read `0xDEAD_DEAD`; writes to them
+`0x00`-`0x38` (see 3.1.4). Unknown offsets read `0xDEAD_DEAD`; writes to them
 are ignored.
 
 ### 3.1.3.2 Local master
@@ -116,8 +143,6 @@ since a beat can be partly used.
 | `0x28` | `burst_len` | RW, 8 bits | 64 |
 | `0x30` | `wb_addr` | RW, 64 bits | 0 |
 | `0x38` | `wb_seq` | RO, 32 bits | 0 |
-| `0x40` | TX credit status | RO | - |
-| `0x48` | TLPs before credit init | RO | - |
 
 ### 3.1.4.2 `ctrl` (0x00)
 
@@ -160,10 +185,9 @@ values above 64 become 64.
 `wb_seq`: number of finished transfers (refused starts included); counts
 up by one per transfer and wraps after 2^32.
 
-### 3.1.4.7 TX credit status (0x40, 0x48)
-
-Passed through from the PCIe bridge; fields in
-[2.1.7](../2-pcie-bridge/spec.md#217-tx-credits).
+The TX credit status registers that used to sit at `0x40` / `0x48` (up
+to build 0x3E) belong to the PCIe bridge and are now at BAR0 `0xA000`
+([2.1.7](../2-pcie-bridge/spec.md#217-tx-credits)).
 
 ## 3.1.5 Operation
 
@@ -272,6 +296,8 @@ Software should wait for completion before writing any register.
 | H2C 4 KB, host to local RAM | 0x2E | 6.70 us | 611 MB/s |
 | C2H 1-16 MB, DDR4 to host | 0x3C | 0.33 ms per MB | 3135-3152 MB/s |
 | H2C 1-16 MB, host to DDR4 | 0x3C | 1.67 ms per MB | 625-628 MB/s |
+| H2C 1 MB - 4 GB, host to DDR4, 8 reads in flight | 0x42 | 0.25-0.26 ms per MB | 3801-4173 MB/s |
+| H2C 1 MB - 4 GB, host to DDR4, 32 reads in flight | 0x4D | 0.099-0.104 ms per MB | 9651-10105 MB/s |
 
 Completion latency, 4 KB H2C (0x2E): polling 6.79 us, record 6.70 us,
 interrupt 10.08 us.
@@ -280,7 +306,7 @@ interrupt 10.08 us.
 
 | Limit | Cause |
 |-------|-------|
-| H2C | one host read outstanding: each 512-byte chunk waits about 0.8 us for the host's completions |
+| H2C | `MAX_RD` = 1: one host read outstanding, each 512-byte chunk waits about 0.8 us for the host's completions (about 630 MB/s). 8 / 16 / 32 reads in flight: 3801 / 6993 / 10062 MB/s at 16 MB (0x42 / 0x47 / 0x4D, [9.4.12](../9-performance.md#9412-host-reads-in-flight-builds-0x41--0x42--0x47--0x4d)); at 32 the one chunk buffer, which serialises R beats and local writes, is the limit |
 | DDR4 paths | not the limit any more: the controller sustains 19.1 GB/s ([4.1](../4-ddr4/spec.md)); C2H from DDR equals C2H from the local RAM |
 | C2H 4 KB | fixed start and completion cost of about 1 us per transfer |
 | Link | PCIe Gen4 x16 (host limit), ~31.5 GB/s per direction before TLP overhead |

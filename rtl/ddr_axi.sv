@@ -194,6 +194,10 @@ module ddr_axi #(
   endfunction
 
   wire w_fire = s_axi_wvalid && s_axi_wready;
+  // Read line request (A_R), on its own: rq_line / rq_done / inflight use it
+  // instead of req_wr_c, whose W-side term put s_axi_wready -> rq_done on a
+  // timing path (0x4C, -0.192 ns; masked by ast, but not for timing)
+  wire rd_req_c = (ast == A_R) && !rq_done && !req_afull && inflight < 5'(RD_MAX);
   // A line at the head of the response FIFO can be used for an R beat
   wire r_take = (ast == A_R) && !rsp_empty && (!s_axi_rvalid || s_axi_rready) && rbeats != 0;
   // DW > 512: the line completes a beat
@@ -228,7 +232,7 @@ module ddr_axi #(
         req_wdata_c = {1'b1, wa[32:6] + 27'(wl), wbeat[32'(wl)*512+:512], wbstrb[32'(wl)*64+:64]};
       end
       A_R: begin
-        if (!rq_done && !req_afull && inflight < 5'(RD_MAX)) begin
+        if (rd_req_c) begin
           req_wr_c = 1'b1;
           req_wdata_c = {1'b0, rq_line, 512'b0, 64'b0};
         end
@@ -273,7 +277,7 @@ module ddr_axi #(
       rl            <= '0;
     end else begin
       // Lines in flight: + queued read, - consumed response
-      inflight <= inflight + 5'(req_wr_c && ast == A_R) - 5'(rsp_pop);
+      inflight <= inflight + 5'(rd_req_c) - 5'(rsp_pop);
       case (ast)
         A_IDLE: begin
           if (s_axi_awvalid && s_axi_awready) begin
@@ -353,7 +357,7 @@ module ddr_axi #(
         end
 
         A_R: begin
-          if (req_wr_c) begin
+          if (rd_req_c) begin
             rq_line <= rq_line + 1'b1;
             if (rq_line == rq_end) rq_done <= 1'b1;
           end

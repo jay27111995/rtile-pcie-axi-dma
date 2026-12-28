@@ -15,7 +15,8 @@ follows, with sources, are in [2.3 TLP Rules](tlp-rules.md).
   64 B Read Completion Boundary (RCB)
 - **Host memory access:** an AXI master (the DMA engine) reads and writes
   host memory; one AXI burst of up to 512 B is one MRd or one MWr with
-  exact length and byte enables
+  exact length and byte enables; up to `MAX_RD` reads in flight, read
+  data returned in request order
 - **MSI-X:** 4 vectors, table and PBA in BAR0, messages sent as MWr
 - **TX credits:** no TLP is started without the link partner's header and
   data credits of its type
@@ -64,7 +65,8 @@ flowchart LR
 | BARs other than BAR0 | TLPs ignored (no completion for a read) |
 | BAR writes over 8 bytes | only the first QW is written; the rest of the payload is dropped |
 | TLP types other than MRd, MWr, CplD | ignored by the bridge (configuration and messages are handled in the IP) |
-| More than one host MRd / MWr outstanding | one of each at a time (tag counts up per MRd) |
+| More than `MAX_RD` host MRd / one MWr outstanding | further ARs wait (`arready` low); one MWr at a time |
+| Out-of-order read data (AXI IDs) | R beats return in request order; `rid` is constant |
 | Unsupported Request / Completer Abort for unmapped BAR addresses | reads return 0 with Successful Completion, writes are dropped |
 | MSI-X Enable / Function Mask in config space | not observed (the IP's config output is not enabled); per-vector masks work |
 
@@ -75,6 +77,7 @@ flowchart LR
 | `AXI_ADDR_W` | 32 | BAR slave port address width |
 | `AXI_DATA_W` | 64 | BAR slave port data width |
 | `M_DATA_W` | 64 (`top`: `DMA_DATA_W`, 512) | host master port data width, 64..1024 |
+| `MAX_RD` | 1 (`top`: `DMA_MAX_RD`) | host reads in flight, power of 2 from 1 to 64; shown in CAPS (2.1.7) |
 
 R-Tile IP settings that must match ([2.3](tlp-rules.md)): MPS 512 B,
 MSI-X table size 4 (encoded 3), table at BAR0 QW offset 4096 (`0x8000`),
@@ -128,8 +131,8 @@ from `msix_table`: one MWr per handshake.
 
 ### 2.1.3.5 Status out
 
-`tx_crdt_status[127:0]`: credit state for the DMA registers `0x40` /
-`0x48` ([2.1.7](#217-tx-credits)).
+`tx_crdt_status[127:0]`: credit state, shown by `pcie_status` at BAR0
+`0xA000` ([2.1.7](#217-tx-credits)).
 
 ## 2.1.4 BAR access
 
@@ -165,11 +168,16 @@ device and function 0. Re-captured after a link down.
 ### 2.1.5.1 Reads (AR -> MRd -> CplD -> R)
 
 - One AR is one MRd of `aruser` QWs (Length = 2 x QWs DW, First / Last BE
-  `F` / `F`), tag counting up by one per MRd.
+  `F` / `F`). The tag is the read slot (0 .. `MAX_RD` - 1); a tag is
+  reused only after the last R beat of its read.
 - 3DW header below 4 GB, 4DW above.
-- CplDs may arrive split at any RCB-legal point and in several segment
-  beats; R beats leave in order once all QWs of a beat have arrived.
-- One read outstanding; the next AR is accepted after the last R beat.
+- Up to `MAX_RD` reads in flight; the next AR waits (`arready` low) while
+  all slots are taken.
+- CplDs may arrive split at any RCB-legal point, in several segment beats,
+  and interleaved between tags (one tag's CplDs stay in address order,
+  PCIe 6.0 2.3.1.1).
+- R beats leave in request order: a beat leaves once all its QWs have
+  arrived and all beats of earlier reads have left.
 
 ### 2.1.5.2 Writes (AW + W -> MWr -> B)
 
@@ -216,12 +224,27 @@ its type: P (MWr, MSI-X), NP (MRd), CPL (CplD).
 - RX: the bridge advertises infinite credits and flow-controls with
   `rx_st_ready`; `rx_seg_fifo` takes the 27-cycle readyLatency.
 
-Status, read through the DMA engine's registers:
+Status registers: the PCIe status page (`rtl/pcie_status.sv`, BAR0
+`0xA000-0xAFFF`, read-only; writes are ignored, other offsets read 0).
+Up to build 0x3E the same registers were DMA engine offsets `0x40` /
+`0x48`.
 
 | Register | Bits | Content |
 |----------|------|---------|
-| `0x40` | per type t (P = 0, NP = 1, CPL = 2) at `[t*20 +: 20]` | {init done hdr, init done data, infinite hdr, infinite data, header credits (6 bits, saturated), data credits (10 bits, saturated)} |
-| `0x48` | `[15:0]` | TLPs sent before TX credit init finished |
+| `0xA000` `TX_CRDT` | per type t (P = 0, NP = 1, CPL = 2) at `[t*20 +: 20]` | {init done hdr, init done data, infinite hdr, infinite data, header credits (6 bits, saturated), data credits (10 bits, saturated)} |
+| `0xA008` `TX_EARLY` | `[15:0]` | TLPs sent before TX credit init finished |
+| `0xA010` `CAPS` | `[6:0]` | `MAX_RD`: host reads the bridge keeps in flight (build parameter) |
+| `0xA018` debug | `[63:56]` alloc, `[55:48]` send, `[47:40]` ret pointer; `[39:32]` head beat; `[30:24]` head QWs written, `[22:16]` head QWs, `[14:8]` QWs the beat needs; `[7]` head sent, `[6:5]` head fresh, `[4:3]` R queue, `[2]` CplD in progress, `[1]` MRd pending, `[0]` arready | host read slots (MAS 2.2.4) |
+| `0xA020` debug | `s_sent` | slots whose MRd is out |
+| `0xA028` debug | `[63:32]` CplD headers taken, `[31:16]` dropped (tag not in flight), `[15:0]` completions without data | RX completion counters |
+| `0xA030` debug | `[63:32]` MRds sent, `[31:16]` completions with status other than SC, `[0]` `rx_seg_fifo` overflow (sticky) | |
+| `0xA038` debug | `[63:60]` issuer, `[59:56]` write side state, `[55:49]` reads in flight, `[48:42]` / `[41:35]` chunk FIFO write / read pointer, `[34:27]` R beat, `[26:19]` W beat, `[18:9]` host AR / R and local AW / W / B valid / ready | DMA H2C (MAS 3.2.4) |
+
+The debug words (0x4A and later) are for a hang: `dma_test` prints them on
+an H2C timeout before it closes the device (the next open resets the
+design), and `dma_test <dev> rddbg` prints them at any time.
+
+`dma_test <dev> credits` decodes 0xA000-0xA010.
 
 Hardware (0x21 and later): the root port grants finite P and NP credits
 and infinite CPL credits (`dma_test credits`).
@@ -232,6 +255,8 @@ and infinite CPL credits (`dma_test credits`).
 - After a BAR request is served while DMA TLPs are waiting, the next slot
   goes to DMA (`rx_st_ready` is held low for that cycle), so back-to-back
   BAR polling cannot starve DMA.
+- While the TX side sends a TLP, `rx_st_ready` is low and RX beats wait in
+  `rx_seg_fifo`, CplDs included.
 - One TLP at a time leaves the bridge, in the order chosen; the IP keeps
   that order for posted TLPs, which gives data -> record -> MSI-X.
 
@@ -240,5 +265,5 @@ and infinite CPL credits (`dma_test credits`).
 | Item | Value |
 |------|-------|
 | BAR read, 8 B, round trip | about 0.8 us host wall clock ([9](../9-performance.md)) |
-| Host read (512 B MRd) completion latency | about 0.8 us: the H2C limit with one read outstanding |
+| Host read (512 B MRd) completion latency | about 0.8 us: the H2C limit with one read in flight (`MAX_RD` = 1, about 630 MB/s); 32 reads in flight: 10062 MB/s at 16 MB (0x4D) |
 | TX | one TLP of up to 512 B per 1-4 core cycles |

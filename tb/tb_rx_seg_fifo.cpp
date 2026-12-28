@@ -81,6 +81,7 @@ struct Gen {
 
 struct Result {
   uint64_t sent = 0, got = 0, tlps = 0, errors = 0;
+  uint64_t cycles = 0; // from reset release until the last segment is out
 };
 
 // mode: 0 = random traffic, 1 = max-rate bursts with slow consumer,
@@ -106,6 +107,7 @@ static Result run(int mode, uint64_t cycles, int ready_pct) {
     cycle++;
   }
   dut->rst_n = 1;
+  uint64_t start = cycle;
 
   uint64_t end = cycle + cycles, drain_until = end + 200000;
   while (cycle < drain_until) {
@@ -176,6 +178,7 @@ static Result run(int mode, uint64_t cycles, int ready_pct) {
     printf("    ERROR: sent %lu segments, received %lu\n", r.sent, r.got);
     r.errors++;
   }
+  r.cycles = cycle - start;
   return r;
 }
 
@@ -203,6 +206,18 @@ int main(int argc, char **argv) {
            r.sent, r.got, r.tlps, r.errors,
            r.errors ? "[X] FAIL" : "[OK] PASS");
     (r.errors ? fail : pass)++;
+  }
+  // Drain rate: max-rate bursts (2 segments / cycle on average), consumer
+  // always ready -> one segment per cycle to the core. Up to 0x4A the FIFO
+  // gave one every 2 cycles (8 GB/s), below the CplD rate of 32 host reads.
+  {
+    printf("Test: drain rate, max-rate bursts, consumer always ready\n");
+    Result r = run(1, 100000, 100);
+    double rate = r.cycles ? (double)r.got / (double)r.cycles : 0;
+    bool ok = r.errors == 0 && rate >= 0.95;
+    printf("    segments=%lu cycles=%lu rate=%.3f per cycle (>= 0.95)  %s\n",
+           r.got, r.cycles, rate, ok ? "[OK] PASS" : "[X] FAIL");
+    (ok ? pass : fail)++;
   }
   printf("\n=== Results: %d passed, %d failed ===\n", pass, fail);
   delete dut;

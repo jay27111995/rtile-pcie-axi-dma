@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Throughput charts for docs/9-performance.md from throughput.csv.
 
-Writes dma4k.svg (4 KB DMA per design version) and ddr.svg (DDR4 path,
-bring-up sequencer vs. controller), grouped bars on a log scale with the
-value on each bar.
+Writes dma4k.svg (4 KB DMA per design version), ddr.svg (DDR4 path,
+bring-up sequencer vs. controller) and maxrd.svg (host reads in flight),
+grouped bars on a log scale with the value on each bar.
 
 Run from anywhere (needs matplotlib; on the dev host:
 module load python/3.11.5 python/3.11-addons-matplotlib-3.9.0):
@@ -77,6 +77,12 @@ def main():
             "ddr.svg",
             "9.4.11: pattern test 8 GB on the FPGA; DMA 1 MB, NUMA-pinned. "
             "H2C is limited by the host read latency, not the DDR4.", (100, 100000))
+    grouped([r for r in rows if r["chart"] == "maxrd"], ["H2C", "C2H"],
+            "DMA to / from DDR4, 16 MB: host reads in flight", "MB/s (log scale)",
+            "maxrd.svg",
+            "9.4.12: dma_test ddr 16 MB x 10, polled, NUMA-pinned, Gen4 x16. "
+            "C2H sends one 512 B MWr per chunk, chunk after chunk.", (100, 10000),
+            sub={"1 read": "0x41", "8 reads": "0x42", "16 reads": "0x47", "32 reads": "0x4D"})
 
 
 if __name__ == "__main__":

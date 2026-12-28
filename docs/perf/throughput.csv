@@ -4,6 +4,8 @@
 #   the TLP sizes of v3 / v4), MB/s = 4096 B / time.
 # chart ddr: DDR4 path, 1 MB DMA transfers and the 8 GB pattern test,
 #   0x37 (9.4.11, appendix C) and 0x3C (9.4.11).
+# chart maxrd: DMA to / from DDR4, 16 MB x 10, polled, 1 / 8 / 16 / 32 host
+#   reads in flight, 0x41 / 0x42 / 0x47 / 0x4D (9.4.12, 2026-12-28).
 chart,group,label,build,direction,mbps
 dma4k,v3: 32 B TLPs,v3: 32 B TLPs,0x2F,H2C,52.7
 dma4k,v3: 32 B TLPs,v3: 32 B TLPs,0x2F,C2H,648
@@ -23,3 +25,11 @@ ddr,C2H from DDR4,C2H 1 MB,0x37,sequencer,512
 ddr,C2H from DDR4,C2H 1 MB,0x3C,controller,3135
 ddr,H2C to DDR4,H2C 1 MB,0x37,sequencer,620
 ddr,H2C to DDR4,H2C 1 MB,0x3C,controller,628
+maxrd,1 read,1 host read in flight,0x41,H2C,630
+maxrd,1 read,1 host read in flight,0x41,C2H,3153
+maxrd,8 reads,8 host reads in flight,0x42,H2C,3801
+maxrd,8 reads,8 host reads in flight,0x42,C2H,3153
+maxrd,16 reads,16 host reads in flight,0x47,H2C,6993
+maxrd,16 reads,16 host reads in flight,0x47,C2H,3154
+maxrd,32 reads,32 host reads in flight,0x4D,H2C,10062
+maxrd,32 reads,32 host reads in flight,0x4D,C2H,3153

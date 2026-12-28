@@ -9,6 +9,7 @@
 //   0x6000-0x7FFF: AXI Master Sniffer (256-entry, DMA to host)
 //   0x8000-0x8FFF: MSI-X Table (0x8000) + PBA (0x8800)
 //   0x9000-0x9FFF: DDR4 bring-up test (ddr_test, docs/4-ddr4/spec.md)
+//   0xA000-0xAFFF: PCIe bridge status (pcie_status: TX credits)
 //   (decoded on address bits [15:12]; the 4 MB BAR aliases every 64 KB)
 //
 // All sniffers share a global timestamp for event correlation.
@@ -18,13 +19,18 @@
 module top
   import rtile_pkg::*;
 #(
-    parameter int MSIX_NUM_VEC = 4,   // must match the R-Tile MSI-X Table Size
+    parameter int MSIX_NUM_VEC = 4,    // must match the R-Tile MSI-X Table Size
     // AXI data width of the DMA datapath: DMA engine local and host ports,
     // bridge host port and local RAM (64..1024; BAR access stays 64-bit)
-    parameter int DMA_DATA_W   = 512
+    parameter int DMA_DATA_W   = 512,
+    // Host reads in flight (MRd tags): bridge read slots and DMA H2C
+    // read-ahead (1..64, power of 2; 1 = one read at a time)
+    parameter int DMA_MAX_RD   = 1
 ) (
     input logic clk,
     input logic rst_n,
+    // rx_seg_fifo overflow (sticky, in the wrapper), for the debug registers
+    input logic rx_fifo_ovf,
 
     // R-Tile interface
     input  logic [ 127:0] rx_st_hdr,
@@ -196,7 +202,9 @@ module top
   logic [            63:0] msix_addr_i;
   logic [            31:0] msix_data_i;
   logic                    dma_irq_req;
-  logic [           127:0] tx_crdt_status;  // bridge -> DMA debug registers
+  logic [           127:0] tx_crdt_status;  // bridge -> pcie_status registers
+  logic [           255:0] brg_rd_dbg;  // bridge host read debug -> pcie_status
+  logic [            63:0] h2c_dbg;  // DMA H2C debug -> pcie_status
   logic [MSIX_NUM_VEC-1:0] msix_pending;
 
   //=========================================================================
@@ -232,6 +240,14 @@ module top
       .rst_n_in (rst_n),
       .rst_n_out(rst_n_axi_snf)
   );
+  // ddr_test sits by the EMIF, far from u_rst_core (0x44 / 0x45 failed
+  // recovery by up to 0.079 ns into its registers)
+  logic rst_n_ddr;
+  rst_sync u_rst_ddr (
+      .clk,
+      .rst_n_in (rst_n),
+      .rst_n_out(rst_n_ddr)
+  );
 
   //=========================================================================
   // PCIe-AXI Bridge
@@ -239,7 +255,8 @@ module top
   pcie_axi_bridge #(
       .AXI_ADDR_W(32),
       .AXI_DATA_W(64),
-      .M_DATA_W  (DMA_DATA_W)
+      .M_DATA_W  (DMA_DATA_W),
+      .MAX_RD    (DMA_MAX_RD)
   ) u_bridge (
       .clk,
       .rst_n(rst_n_core),
@@ -329,7 +346,8 @@ module top
       .msix_ready(msix_ready_i),
       .msix_addr(msix_addr_i),
       .msix_data(msix_data_i),
-      .tx_crdt_status
+      .tx_crdt_status,
+      .rd_dbg(brg_rd_dbg)
   );
 
   //=========================================================================
@@ -353,7 +371,8 @@ module top
   // 0x6000-0x7FFF: AXI Master Sniffer (8KB, 256 entries)
   // 0x8000-0x8FFF: MSI-X Table + PBA (own 4KB page, as the spec recommends)
   // 0x9000-0x9FFF: DDR4 bring-up test
-  // 0xA000-0xFFFF: unmapped (reads 0, writes ignored)
+  // 0xA000-0xAFFF: PCIe bridge status
+  // 0xB000-0xFFFF: unmapped (reads 0, writes ignored)
   //=========================================================================
   wire wr_to_dma = brg_awaddr[15:12] == 4'b0000;  // 0x0xxx
   wire wr_to_ram = brg_awaddr[15:12] == 4'b0001;  // 0x1xxx
@@ -362,6 +381,7 @@ module top
   wire wr_to_axi_mst = brg_awaddr[15:13] == 3'b011;  // 0x6xxx-0x7xxx
   wire wr_to_msix = brg_awaddr[15:12] == 4'b1000;  // 0x8xxx
   wire wr_to_ddr = brg_awaddr[15:12] == 4'b1001;  // 0x9xxx
+  wire wr_to_pstat = brg_awaddr[15:12] == 4'b1010;  // 0xAxxx
 
   wire rd_to_dma = brg_araddr[15:12] == 4'b0000;  // 0x0xxx
   wire rd_to_ram = brg_araddr[15:12] == 4'b0001;  // 0x1xxx
@@ -370,6 +390,7 @@ module top
   wire rd_to_axi_mst = brg_araddr[15:13] == 3'b011;  // 0x6xxx-0x7xxx
   wire rd_to_msix = brg_araddr[15:12] == 4'b1000;  // 0x8xxx
   wire rd_to_ddr = brg_araddr[15:12] == 4'b1001;  // 0x9xxx
+  wire rd_to_pstat = brg_araddr[15:12] == 4'b1010;  // 0xAxxx
 
   //=========================================================================
   // PCIe Sniffer - 0x2000-0x3FFF (128 entries)
@@ -563,12 +584,12 @@ module top
   logic [63:0] msix_rdata;
   logic [1:0] msix_bresp, msix_rresp;
 
-  // Unmapped space (0xA000-0xFFFF): accept and complete with zero data so
+  // Unmapped space (0xB000-0xFFFF): accept and complete with zero data so
   // a stray host access cannot stall the bridge.
   wire unmapped_wr = !(wr_to_dma || wr_to_ram || wr_to_pcie_snf || wr_to_axi_slv ||
-                       wr_to_axi_mst || wr_to_msix || wr_to_ddr);
+                       wr_to_axi_mst || wr_to_msix || wr_to_ddr || wr_to_pstat);
   wire unmapped_rd = !(rd_to_dma || rd_to_ram || rd_to_pcie_snf || rd_to_axi_slv ||
-                       rd_to_axi_mst || rd_to_msix || rd_to_ddr);
+                       rd_to_axi_mst || rd_to_msix || rd_to_ddr || rd_to_pstat);
   logic unmapped_bvalid, unmapped_rvalid;
 
   always_ff @(posedge clk or negedge rst_n_core) begin
@@ -582,6 +603,42 @@ module top
       else if (unmapped_rvalid && slv_rready) unmapped_rvalid <= 1'b0;
     end
   end
+
+  //=========================================================================
+  // PCIe bridge status - 0xA000-0xAFFF (TX credits, read-only)
+  //=========================================================================
+  logic pstat_awready, pstat_wready, pstat_bvalid;
+  logic pstat_arready, pstat_rvalid;
+  logic [63:0] pstat_rdata;
+  logic [1:0] pstat_bresp, pstat_rresp;
+
+  pcie_status #(
+      .MAX_RD(DMA_MAX_RD)
+  ) u_pcie_status (
+      .clk,
+      .rst_n(rst_n_core),
+      .tx_crdt_status,
+      .rd_dbg(brg_rd_dbg),
+      .h2c_dbg,
+      .rx_fifo_ovf,
+      .s_axi_awaddr(brg_awaddr[11:0]),
+      .s_axi_awvalid(brg_awvalid && wr_to_pstat),
+      .s_axi_awready(pstat_awready),
+      .s_axi_wdata(brg_wdata),
+      .s_axi_wstrb(brg_wstrb),
+      .s_axi_wvalid(brg_wvalid && wr_to_pstat),
+      .s_axi_wready(pstat_wready),
+      .s_axi_bresp(pstat_bresp),
+      .s_axi_bvalid(pstat_bvalid),
+      .s_axi_bready(brg_bready),
+      .s_axi_araddr(brg_araddr[11:0]),
+      .s_axi_arvalid(brg_arvalid && rd_to_pstat),
+      .s_axi_arready(pstat_arready),
+      .s_axi_rdata(pstat_rdata),
+      .s_axi_rresp(pstat_rresp),
+      .s_axi_rvalid(pstat_rvalid),
+      .s_axi_rready(slv_rready)
+  );
 
   msix_table #(
       .NUM_VEC(MSIX_NUM_VEC)
@@ -626,7 +683,7 @@ module top
       .DW(DMA_DATA_W)
   ) u_ddr_test (
       .clk,
-      .rst_n(rst_n_core),
+      .rst_n(rst_n_ddr),
       .s_axi_awaddr(brg_awaddr[11:0]),
       .s_axi_awvalid(brg_awvalid && wr_to_ddr),
       .s_axi_awready(ddr_awready),
@@ -702,7 +759,8 @@ module top
                          wr_to_axi_slv  ? axi_slv_awready :
                          wr_to_axi_mst  ? axi_mst_awready :
                          wr_to_msix     ? msix_awready :
-                         wr_to_ddr      ? ddr_awready : 1'b1;
+                         wr_to_ddr      ? ddr_awready :
+                         wr_to_pstat    ? pstat_awready : 1'b1;
 
   assign brg_wready  = wr_to_dma      ? dma_s_wready :
                          wr_to_ram      ? ram_bar_wready :
@@ -710,14 +768,16 @@ module top
                          wr_to_axi_slv  ? axi_slv_wready :
                          wr_to_axi_mst  ? axi_mst_wready :
                          wr_to_msix     ? msix_wready :
-                         wr_to_ddr      ? ddr_wready : 1'b1;
+                         wr_to_ddr      ? ddr_wready :
+                         wr_to_pstat    ? pstat_wready : 1'b1;
 
   assign brg_bvalid  = dma_s_bvalid | ram_bar_bvalid | pcie_snf_bvalid | axi_slv_bvalid | axi_mst_bvalid |
-                       msix_bvalid | ddr_bvalid | unmapped_bvalid;
+                       msix_bvalid | ddr_bvalid | pstat_bvalid | unmapped_bvalid;
   assign brg_bresp = dma_s_bvalid   ? dma_s_bresp :
                      ram_bar_bvalid ? ram_bar_bresp :
                      msix_bvalid    ? msix_bresp :
-                     ddr_bvalid     ? ddr_bresp : 2'b00;
+                     ddr_bvalid     ? ddr_bresp :
+                     pstat_bvalid   ? pstat_bresp : 2'b00;
 
   assign brg_arready = rd_to_dma      ? dma_s_arready :
                          rd_to_ram      ? ram_bar_arready :
@@ -725,13 +785,14 @@ module top
                          rd_to_axi_slv  ? axi_slv_arready :
                          rd_to_axi_mst  ? axi_mst_arready :
                          rd_to_msix     ? msix_arready :
-                         rd_to_ddr      ? ddr_arready : 1'b1;
+                         rd_to_ddr      ? ddr_arready :
+                         rd_to_pstat    ? pstat_arready : 1'b1;
 
   // Read-data return path is registered: the slaves sit far from the bridge
   // so a combinational mux -> bridge path does not close at 500 MHz.
   // One-entry register stage; slaves are only ready while it is empty.
   wire         rsp_any_valid = dma_s_rvalid | ram_bar_rvalid | pcie_snf_rvalid | axi_slv_rvalid | axi_mst_rvalid |
-                               msix_rvalid | ddr_rvalid | unmapped_rvalid;
+                               msix_rvalid | ddr_rvalid | pstat_rvalid | unmapped_rvalid;
 
   wire  [63:0] rsp_rdata_comb = dma_s_rvalid     ? dma_s_rdata :
                                 ram_bar_rvalid   ? ram_bar_rdata :
@@ -739,12 +800,14 @@ module top
                                 axi_slv_rvalid   ? axi_slv_rdata :
                                 axi_mst_rvalid   ? axi_mst_rdata :
                                 msix_rvalid      ? msix_rdata :
-                                ddr_rvalid       ? ddr_rdata : 64'h0;
+                                ddr_rvalid       ? ddr_rdata :
+                                pstat_rvalid     ? pstat_rdata : 64'h0;
 
   wire [1:0] rsp_rresp_comb = dma_s_rvalid   ? dma_s_rresp :
                               ram_bar_rvalid ? ram_bar_rresp :
                               msix_rvalid    ? msix_rresp :
-                              ddr_rvalid     ? ddr_rresp : 2'b00;
+                              ddr_rvalid     ? ddr_rresp :
+                              pstat_rvalid   ? pstat_rresp : 2'b00;
 
   always_ff @(posedge clk or negedge rst_n_core) begin
     if (!rst_n_core) begin
@@ -767,7 +830,8 @@ module top
   // DMA Engine
   //=========================================================================
   dma_engine #(
-      .DW(DMA_DATA_W)
+      .DW(DMA_DATA_W),
+      .MAX_RD(DMA_MAX_RD)
   ) u_dma (
       .clk,
       .rst_n(rst_n_dma),
@@ -845,7 +909,7 @@ module top
       .m_host_rready(dma_host_rready),
       // IRQ
       .irq_req(dma_irq_req),
-      .tx_crdt_status
+      .h2c_dbg
   );
 
   //=========================================================================

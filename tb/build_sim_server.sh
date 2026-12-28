@@ -9,8 +9,9 @@ echo "Building sim_server (co-simulation server)..."
 # fpga/bridge_hw.tcl. Uses its own obj dir so other testbenches can't clash.
 OBJ=obj_dir_sim_server
 rm -rf "$OBJ"
-# DMA datapath width: DMA_W=64..1024 ./build_sim_server.sh (default 512)
-verilator --cc --exe -Wall -Wno-fatal --top-module axi_bridge_hw +define+DMA_DATA_W=${DMA_W:-512} \
+# DMA datapath width: DMA_W=64..1024 ./build_sim_server.sh (default 512);
+# host reads in flight: DMA_RD=1..64 (default 1)
+verilator --cc --exe -Wall -Wno-fatal --top-module axi_bridge_hw +define+DMA_DATA_W=${DMA_W:-512} +define+DMA_MAX_RD=${DMA_RD:-1} \
     -I../rtl \
     ../rtl/rtile_pkg.sv \
     ../rtl/rtile_crdt.sv \
@@ -20,6 +21,7 @@ verilator --cc --exe -Wall -Wno-fatal --top-module axi_bridge_hw +define+DMA_DAT
     ../rtl/pcie_sniffer.sv \
     ../rtl/axi_sniffer.sv \
     ../rtl/msix_table.sv \
+    ../rtl/pcie_status.sv \
     ../rtl/ddr_test.sv \
     ../rtl/ddr_axi.sv \
     ../rtl/ddr4_ctrl.sv \

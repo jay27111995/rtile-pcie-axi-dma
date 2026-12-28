@@ -184,21 +184,18 @@ This is the bring-up sequencer (one row open / access / close per 64 B
 line, one line at a time): 64 B / 512 MB/s = 125 ns per line, about 42
 afi cycles. The DDR4 itself peaks at 21.3 GB/s; the controller is next.
 
-Loading a SOF (no scripts; the board is shared, booked with
-`/var/lock/BOOKED`):
+Loading a SOF (no scripts):
 
 | Step | Command |
 |------|---------|
-| Book | `[ -e /var/lock/BOOKED ] \|\| echo $USER > /var/lock/BOOKED` (and check the owner) |
-| Remove the endpoint | `echo 1 \| sudo tee /sys/bus/pci/devices/0000:b1:00.0/remove` |
-| Link disable (root port) | `sudo setpci -s 0000:b0:02.0 CAP_EXP+0x10.B=0x50` |
+| Remove the endpoint | `echo 1 \| sudo tee /sys/bus/pci/devices/$PCIE_EP/remove` |
+| Link disable (root port) | `sudo setpci -s $PCIE_RP CAP_EXP+0x10.B=0x50` |
 | Program | `quartus_pgm -c 1 -m jtag -o "p;<sof>@1"` |
-| Link enable | `sudo setpci -s 0000:b0:02.0 CAP_EXP+0x10.B=0x40` |
-| Rescan | `echo 1 \| sudo tee /sys/bus/pci/rescan` (`lspci -s b1:00.0`: rev = build) |
-| Bind | `modprobe vfio-pci`; `echo vfio-pci > .../0000:b1:00.0/driver_override`; `echo 0000:b1:00.0 > /sys/bus/pci/drivers/vfio-pci/bind` |
-| Unbook | `rm /var/lock/BOOKED` (own booking only) |
+| Link enable | `sudo setpci -s $PCIE_RP CAP_EXP+0x10.B=0x40` |
+| Rescan | `echo 1 \| sudo tee /sys/bus/pci/rescan` (`lspci -s $PCIE_EP`: rev = build) |
+| Bind | `modprobe vfio-pci`; `echo vfio-pci > .../$PCIE_EP/driver_override`; `echo $PCIE_EP > /sys/bus/pci/drivers/vfio-pci/bind` |
 
-Kernel 7.0: first `echo on | sudo tee /sys/bus/pci/devices/0000:b0:02.0/power/control`
+Kernel 7.0: first `echo on | sudo tee /sys/bus/pci/devices/$PCIE_RP/power/control`
 (see the controller results below), else the rescan restores Link Disable.
 
 Simulation: `tb/ddr4_model.h` (PHY + DDR4 model, shared) runs in `tb_ddr`
@@ -285,4 +282,4 @@ endpoint is removed the root port runtime-suspends and saves `LnkCtl`
 with Link Disable set; the rescan resumes it and restores the disable, so
 the endpoint never appears (link up at 16 GT/s in between, then 2.5 GT/s,
 `DLActive-`). Keep the port awake before the load sequence (until reboot):
-`echo on | sudo tee /sys/bus/pci/devices/0000:b0:02.0/power/control`.
+`echo on | sudo tee /sys/bus/pci/devices/$PCIE_RP/power/control`.

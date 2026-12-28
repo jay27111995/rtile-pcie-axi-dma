@@ -26,9 +26,13 @@
 // progress. Occupancy and ready count segments, as before.
 //-----------------------------------------------------------------------------
 module rx_seg_fifo #(
-    parameter int RL         = 27,  // R-Tile RX readyLatency
-    parameter int LANE_DEPTH = 64,  // entries per lane, 4 lanes
-    parameter int MARGIN     = 6    // cycles of slack for pipeline + ready reg
+    parameter int RL         = 27,   // R-Tile RX readyLatency
+    // 256 entries per lane (4 lanes) and rx_ready down at half: 128 cycles
+    // of 4 segments may still arrive. 0x4A (32 host reads in flight) with
+    // 64 entries and a 33-cycle reserve overflowed and lost CplDs. An entry
+    // is 391 bits: a lane is 10 M20Ks up to 512 entries, so depth is free.
+    parameter int LANE_DEPTH = 256,
+    parameter int MARGIN     = 101   // cycles of reserve beyond RL
 ) (
     input logic clk,
     input logic rst_n,
@@ -144,18 +148,28 @@ module rx_seg_fifo #(
   end
 
   //===========================================================================
-  // Read side: one read in flight, output register to the core.
+  // Read side: up to 2 reads in flight into the out register + a skid
+  // register, so one
+  // segment per cycle goes to the core (before 0x4B one read at a time:
+  // one segment every 2 cycles, 8 GB/s, below the CplD rate with 32 host
+  // reads in flight).
   //   avail : entries written into lane memories, not yet read
   //===========================================================================
   logic [CW-1:0] avail;
   logic [1:0] rd_lane;
   logic pend;
   logic [1:0] pend_lane;
-  logic out_v;
-  logic [EW-1:0] out_d;
+  // Output: register out_d (to the core) + skid register (timing: the
+  // 2-entry queue of 0x4B / 0x4C became an MLAB whose output into the
+  // bridge's RX decode failed by up to 0.171 ns)
+  logic out_v, sk_v;
+  logic [EW-1:0] out_d, sk_d;
+  wire [1:0] oq_cnt = 2'(out_v) + 2'(sk_v);
 
   wire pop = out_v && out_ready;
-  wire issue = (avail != '0) && !pend && (!out_v || pop);
+  // room at the edge the read data arrives: queue after this cycle's write
+  // (pend) and pop, plus this read
+  wire issue = (avail != '0) && ((3'(oq_cnt) + 3'(pend) - 3'(pop)) < 3'd2);
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -168,6 +182,7 @@ module rx_seg_fifo #(
       pend <= 1'b0;
       pend_lane <= '0;
       out_v <= 1'b0;
+      sk_v <= 1'b0;
     end else begin
       for (int l = 0; l < 4; l++) if (we1[l]) wptr[l] <= wptr[l] + 1'b1;
 
@@ -181,13 +196,27 @@ module rx_seg_fifo #(
 
       avail <= avail + CW'(popcount4(we1)) - CW'(issue);
 
-      if (pend) out_v <= 1'b1;
-      else if (pop) out_v <= 1'b0;
+      // out takes the skid entry, else the arriving data; the skid entry
+      // takes the arriving data when out stays full
+      if (pop) begin
+        out_v <= sk_v || pend;
+        sk_v  <= sk_v && pend;
+      end else if (pend) begin
+        out_v <= 1'b1;
+        sk_v  <= out_v;
+      end
     end
   end
 
   always_ff @(posedge clk) begin
-    if (pend) out_d <= rdata[pend_lane];
+    if (pop) begin
+      if (sk_v) out_d <= sk_d;
+      else if (pend) out_d <= rdata[pend_lane];
+      if (sk_v && pend) sk_d <= rdata[pend_lane];
+    end else if (pend) begin
+      if (!out_v) out_d <= rdata[pend_lane];
+      else sk_d <= rdata[pend_lane];
+    end
   end
 
   //===========================================================================

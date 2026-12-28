@@ -38,10 +38,10 @@ bind vfio-pci, verify).
 cd host && ./build.sh
 
 # Run self-test (after FPGA programming)
-sudo ./dump_debug 0000:b1:00.0 test
+sudo ./dump_debug $PCIE_EP test
 
 # Test DMA
-sudo ./dma_test 0000:b1:00.0 h2c 64
+sudo ./dma_test $PCIE_EP h2c 64
 ```
 
 ## Documentation
@@ -85,12 +85,13 @@ AI agents: see [AGENTS.md](AGENTS.md).
 | 0x6000-0x7FFF | AXI Master Sniffer| 256-entry DMA trace              |
 | 0x8000-0x8FFF | MSI-X             | Table (0x8000) + PBA (0x8800)    |
 | 0x9000-0x9FFF | DDR4 test         | DDR4 controller status and pattern test ([4.1](docs/4-ddr4/spec.md)) |
+| 0xA000-0xAFFF | PCIe status       | TX credit state (read-only)      |
 
 ## Test Status
 
 | Test Suite | Result |
 |------------|--------|
-| Integration tests | 34/34 checks PASS (32 tests, DMA width 64, 128, 256, 512, 1024) |
+| Integration tests | 35/35 checks PASS (33 tests, DMA width 64, 128, 256, 512, 1024; 1-64 reads in flight) |
 | DDR4 test block and DMA port | 37/37 PASS |
 | DDR4 controller (random traffic, afi_wlat 1-3) | 10/10 PASS |
 | DMA burst tests | 13/13 PASS |

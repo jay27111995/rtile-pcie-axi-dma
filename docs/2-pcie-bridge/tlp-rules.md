@@ -6,8 +6,8 @@ how the rules shaped the design over builds 0x1C-0x21 is in
 [B. Design History](../appendix/b-design-history.md).
 
 Sources: PCI Express Base Specification 6.0 ("PCIe 6.0" below, page
-numbers of the PDF copy in `~/kiro_play/docs`) and the R-Tile Avalon-ST IP
-User Guide UG-20316 ("UG" below).
+numbers of its PDF edition) and the R-Tile Avalon-ST IP User Guide
+UG-20316 ("UG" below).
 
 ## 2.3.1 PCIe 6.0
 
@@ -41,8 +41,8 @@ Consequence: RX must handle a TLP that starts on any segment and wraps into the 
 | PCIe Max_Payload_Size encodings | 128 B to 4096 B | PCIe 6.0 7.5.3.3, Device Capabilities, p.955 |
 | R-Tile MPS | up to **512 B**; parameter choices 128 / 256 / 512 B (ours: 512) | UG §1 p.7; Table 91 (Device Capabilities) about p.153; `fpga/pcie_bridge.tcl` `core16_virtual_maxpayload_size_hwtcl {512}` |
 | R-Tile MRRS | up to 4096 B | UG §1 p.7 |
-| Root port 0000:b0:02.0 | DevCap MaxPayload 512 B, DevCtl MaxReadReq 4096 B | `lspci -vv` |
-| Endpoint 0000:b1:00.0 | MPS 512 B, **MRRS 512 B** | `lspci -vv` |
+| Root port (test host, Ice Lake, Gen4) | DevCap MaxPayload 512 B, DevCtl MaxReadReq 4096 B | `lspci -vv` |
+| Endpoint (this design) | MPS 512 B, **MRRS 512 B** | `lspci -vv` |
 
 512 B is the largest TLP for both the IP and this host. Reads of 512 B
 are within the endpoint's MRRS, so no setting has to change.

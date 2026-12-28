@@ -226,7 +226,7 @@ static void usage(const char *prog) {
   printf("  verify [size]       Data integrity test, both directions\n");
   printf("\nDefaults: size=256, iterations=100\n");
   printf("Max size: %d bytes (RAM size)\n", RAM_SIZE);
-  printf("\nExample: %s 0000:b1:00.0 h2c 1024 1000\n", prog);
+  printf("\nExample: %s 0000:01:00.0 h2c 1024 1000\n", prog);
 }
 
 //=============================================================================

@@ -74,8 +74,8 @@ chunk    = min(lim_len, lim_addr)
 ```
 
 `lim_len` is the limit from the length, `lim_addr` the limit from the
-address. They are registered in `CALC_BURST` and combined in `CALC_MIN`
-(timing at 500 MHz, see 3.2.4.2).
+address. They are registered in `CALC_BURST` (H2C: `I_CALC_BURST`) and
+combined in `CALC_MIN` (`I_CALC_MIN`) (timing at 500 MHz, see 3.2.4.2).
 
 ### 3.2.3.2 4 KB and align64 math
 
@@ -99,50 +99,84 @@ beats_left <= span[32:3];          // ceil((offset + length) / 8)
 
 ## 3.2.4 H2C engine
 
-### 3.2.4.1 State machine
+### 3.2.4.1 State machines
+
+H2C has two state machines. The **read issuer** plans the chunks and
+sends one host read per chunk, up to `MAX_RD` ahead. The **write side**
+takes the chunks in the same order, receives the R beats of each into
+the chunk buffer and writes them to local memory. The bridge returns read
+data in request order (bridge spec 2.1.5.1), so a FIFO of chunk
+descriptors `cf` ({QWs, host lane, host beats - 1, last}, depth
+`MAX_RD`) is all that links the two.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> IDLE
-    IDLE --> CALC_BURST: go
-    CALC_BURST --> CALC_MIN
-    CALC_MIN --> CALC_BEATS
-    CALC_BEATS --> RD_ADDR
-    RD_ADDR --> RD_DATA: host ar accepted
-    RD_DATA --> WR_ADDR: last R beat
-    WR_ADDR --> WR_DATA: local aw accepted
-    WR_DATA --> WR_RESP: last W beat
-    WR_RESP --> CALC_BURST: more chunks
-    WR_RESP --> DONE_STATE: last chunk
-    DONE_STATE --> IDLE
+    state "Read issuer" as RI {
+        [*] --> I_IDLE
+        I_IDLE --> I_CALC_BURST: go
+        I_CALC_BURST --> I_CALC_MIN
+        I_CALC_MIN --> I_CALC_BEATS
+        I_CALC_BEATS --> I_ADDR: inflight < MAX_RD
+        I_ADDR --> I_CALC_BURST: ar accepted, more chunks
+        I_ADDR --> I_WAIT: ar accepted, last chunk
+        I_WAIT --> I_IDLE: write side done
+    }
+```
+
+```mermaid
+stateDiagram-v2
+    state "Write side" as WS {
+        [*] --> IDLE
+        IDLE --> W_POP: go
+        W_POP --> W_PLAN: chunk FIFO not empty
+        W_PLAN --> RD_DATA
+        RD_DATA --> WR_ADDR: last R beat
+        WR_ADDR --> WR_DATA: local aw accepted
+        WR_DATA --> WR_RESP: last W beat
+        WR_RESP --> W_POP: more chunks
+        WR_RESP --> DONE_STATE: last chunk
+        DONE_STATE --> IDLE
+    }
 ```
 
 | State | Action | Next |
 |-------|--------|------|
-| `IDLE` | on `go`: copy addresses (QW-aligned), `beats_left`, first / last byte strobes | `CALC_BURST` |
-| `CALC_BURST` | register `lim_len`, `lim_addr` | `CALC_MIN` |
-| `CALC_MIN` | `chunk`; start lanes `off_h`, `off_l` | `CALC_BEATS` |
-| `CALC_BEATS` | beats - 1 per side (`nb_h`, `nb_l`), `last_chunk`, lane mapping for the gather | `RD_ADDR` |
-| `RD_ADDR` | host read request (one MRd) | `RD_DATA` when accepted |
+| `I_IDLE` | on `go`: host address (QW-aligned), QWs to request (`rd_left`) | `I_CALC_BURST` |
+| `I_CALC_BURST` | register `lim_len`, `lim_addr` | `I_CALC_MIN` |
+| `I_CALC_MIN` | chunk = min of the limits; host lane | `I_CALC_BEATS` |
+| `I_CALC_BEATS` | wait until `inflight` < `MAX_RD`; AR address, `arlen`, `aruser` | `I_ADDR` |
+| `I_ADDR` | AR held until `arready`; then the chunk goes into `cf`, host address and `rd_left` advance | `I_CALC_BURST`, or `I_WAIT` after the last chunk |
+| `I_WAIT` | all reads issued | `I_IDLE` with the write side's `DONE_STATE` |
+| `IDLE` | on `go`: local address, first / last byte strobes | `W_POP` |
+| `W_POP` | take the next chunk from `cf`; local lane | `W_PLAN` |
+| `W_PLAN` | local beats - 1 (`nb_l`), lane mapping for the gather | `RD_DATA` |
 | `RD_DATA` | host R beats into the chunk buffer | `WR_ADDR` after the last beat |
 | `WR_ADDR` | local write request | `WR_DATA` when accepted |
 | `WR_DATA` | buffer to local W beats with strobes | `WR_RESP` after the last beat |
-| `WR_RESP` | wait for B; advance both addresses by `chunk` | `CALC_BURST`, or `DONE_STATE` after the last chunk |
+| `WR_RESP` | wait for B; advance the local address by the chunk | `W_POP`, or `DONE_STATE` after the last chunk |
 | `DONE_STATE` | `done` pulse | `IDLE` |
 
-The engine does one chunk at a time: the host read of the next chunk
-starts only after the local write of the previous one. With about 0.8 us
-per host read this limits H2C to about 620 MB/s (spec 3.1.8.2).
+`inflight` counts reads issued whose R beats the write side has not all
+taken; it is bumped on the AR handshake and dropped on the last R beat of
+a chunk. The bridge holds the data of reads that wait, so the engine
+needs one chunk buffer whatever `MAX_RD` is.
 
-### 3.2.4.2 Chunk planning (`CALC_*`)
+With `MAX_RD` = 1 the next read starts only after the R beats of the
+previous one: with about 0.8 us per host read this limits H2C to about
+620 MB/s (spec 3.1.8.2). With N reads in flight the host latency of N
+reads overlaps.
 
-Three cycles per chunk, split for 500 MHz timing (builds 0x22-0x26):
+### 3.2.4.2 Chunk planning (`I_CALC_*`, `W_PLAN`)
+
+Three cycles per chunk in the issuer, split for 500 MHz timing (builds
+0x22-0x26), and one in the write side:
 
 | Cycle | Computes |
 |-------|----------|
-| `CALC_BURST` | the two limits from `dma_chunk`, registered |
-| `CALC_MIN` | `chunk` = min of the limits; `off_h` / `off_l` = QW lane of the start on each side |
-| `CALC_BEATS` | `nb_h` / `nb_l` = `ceil((off + chunk) / Q) - 1`; `last_chunk` |
+| `I_CALC_BURST` | the two limits from `dma_chunk`, registered |
+| `I_CALC_MIN` | `chunk` = min of the limits; host lane `off_h` of the start |
+| `I_CALC_BEATS` | host beats - 1 = `ceil((off_h + chunk) / Q) - 1`; last chunk = `rd_left == chunk` |
+| `W_PLAN` | local lane `off_l`, `nb_l` = `ceil((off_l + chunk) / Q) - 1`, gather tables |
 
 A chunk starting inside a beat needs one beat more: 64 QWs from lane 0 is
 8 beats at 512 bits, from lane 3 it is 9. Host and local may start in
@@ -150,14 +184,14 @@ different lanes, so each side has its own count.
 
 ### 3.2.4.3 Host read
 
-- `RD_ADDR`: `araddr` = `cur_host` (QW-aligned), `arlen` = `nb_h`,
-  `aruser` = `chunk` (exact QWs, so the MRd reads no host bytes outside
+- `I_ADDR`: `araddr` = host address (QW-aligned), `arlen` = host beats -
+  1, `aruser` = `chunk` (exact QWs, so the MRd reads no host bytes outside
   the transfer). Held until `arready`.
 - `RD_DATA`: `rready` high; each R beat is written whole into row `rbeat`
   of the buffer (scatter, 3.2.6.3). The burst ends on `rlast` or
   `rbeat == nb_h`.
-- At the end: `cur_host` += chunk x 8, the gather positions `gp` are set
-  for the local side (`gp[j] = j - off_l`) and `brow` is loaded (3.2.6.4).
+- At the end: the gather positions `gp` are set for the local side
+  (`gp[j] = j - off_l`) and `brow` is loaded (3.2.6.4).
 - The bridge returns R beats only when all their QWs have arrived from the
   host, so the engine needs no data check of its own.
 
@@ -230,6 +264,13 @@ in the gather tables (source = local, destination = host).
 ## 3.2.6 Datapath
 
 ### 3.2.6.1 Lanes and beats
+
+Why the width is configurable: each 512 B chunk is copied twice inside the
+FPGA (local memory -> chunk buffer -> bridge for C2H, the reverse for
+H2C). At 64 bits and 500 MHz that is 2 x 64 beats = 256 ns per chunk,
+about 2 us of a 4 KB C2H transfer; at 512 bits 2 x 8 beats = 32 ns
+(measured C2H 4 KB: 1309 MB/s at 64 bits, 3127 MB/s at 512 bits,
+[9.4.8](../9-performance.md#948-design-v5-configurable-dma-width-builds-0x2f--0x30--0x2e)).
 
 A beat of `DW` bits carries `Q = DW / 64` QWs side by side; each position
 is a lane (0..Q-1, at 512 bits 0..7). The lane of an address is
@@ -309,6 +350,23 @@ Strobes use the per-lane chunk position `gp[j]` (registers, + Q per
 beat): lanes outside the chunk get `0x00`, the transfer's first and last
 QW get the byte strobes (3.2.4.4).
 
+### 3.2.6.5 Width outside the engine
+
+- **Local RAM:** `axi_ram` with `DATA_W = DMA_DATA_W`, depth 4096 / (W/8),
+  always 4 KB. BAR access stays one QW: `top` replicates the write data on
+  all lanes, shifts the strobes to the QW lane of the address and takes
+  the read data from that lane.
+- **Bridge host port:** read buffer in host-lane order, CplD write stage
+  per bank, W beats scattered into the MWr buffer
+  ([2.2.4](../2-pcie-bridge/mas.md#224-host-read-path-mrd), [2.2.5](../2-pcie-bridge/mas.md#225-host-write-path-mwr)).
+- **Exact length:** the QW count of each request on `aruser` / `awuser`
+  (spec 3.1.3.3).
+- **Completion record:** one QW, replicated on all lanes, strobes on the
+  lane of `wb_addr` (3.2.2.3).
+- **AXI master sniffer:** records the lowest 64-bit lane of each beat.
+- With 64 bits (Q = 1, every offset 0) all of this reduces to the
+  single-lane design of v5.
+
 ## 3.2.7 Timing decisions
 
 All at 500 MHz; the build numbers are in
@@ -346,4 +404,5 @@ One clock (the 500 MHz core clock), asynchronous active-low reset
 | Write-back record, `wb_seq`, order | `tb_rtile` 19, 20, 21 | `dma_test wb`, `compare` |
 | Lanes: host lane x local lane, record in every lane | `tb_rtile` 31 at 512 (mutation caught) | builds 0x2E / 0x2F / 0x30 |
 | Widths 64-1024 | `DMA_W=<w> ./run.sh` (all tests) | 64, 256, 512 hardware-verified |
+| Read-ahead: `MAX_RD` reads in flight, byte-exact with reordered completions | `tb_rtile` 33; `DMA_RD=<n> ./run.sh` with `TB_CPL_LAT` / `TB_CPL_JIT` / `TB_CPL_REORDER` (all tests) | 0x42 (8 reads): `dma_test all`, offsets 1-7, `ddr` 4 KB - 4 GB - 1 |
 | DDR4 local port (bit 33) | `tb_rtile` 32 | `dma_test ddr` 1 B - 64 MB |

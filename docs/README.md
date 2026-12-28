@@ -13,7 +13,6 @@ timing decisions, verification).
 | | [2.3 TLP Rules](2-pcie-bridge/tlp-rules.md) | PCIe 6.0 and R-Tile rules with sources: byte enables, RCB, 4 KB, MPS, segments, credits |
 | **3. DMA Engine** | [3.1 Specification](3-dma-engine/spec.md) | registers, operation, chunking, completion (poll, MSI-X, record), errors |
 | | [3.2 Micro-architecture](3-dma-engine/mas.md) | H2C / C2H state machines, chunk planning, banked buffer, scatter / gather, strobes |
-| | [3.3 Datapath Width](3-dma-engine/datapath-width.md) | configurable `DMA_DATA_W` (64-1024 bits): lanes, buffers, tests |
 | **4. DDR4** | [4.1 Specification](4-ddr4/spec.md) | DMA port, line address map, BAR registers, pattern test, performance |
 | | [4.2 Micro-architecture](4-ddr4/mas.md) | job engine, `ddr4_ctrl` scheduler and timing counters, `ddr_axi`, clock crossings |
 | | [4.3 EMIF PHY and AFI](4-ddr4/emif.md) | memory hardware, why our own controller, AFI signals and rules, IP settings |

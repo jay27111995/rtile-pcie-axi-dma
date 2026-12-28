@@ -41,7 +41,8 @@ module dma_engine
   import rtile_pkg::*;
 #(
     parameter int DEFAULT_BURST_LEN = 64,  // 64 QWs = 512 bytes = one TLP
-    parameter int DW = 64  // data width of the local and host AXI ports
+    parameter int DW = 64,  // data width of the local and host AXI ports
+    parameter int MAX_RD = 1  // H2C host reads in flight (as the bridge)
 ) (
     input logic clk,
     input logic rst_n,
@@ -124,8 +125,8 @@ module dma_engine
     // Interrupt request
     output logic irq_req,
 
-    // TX credit status from the bridge (read-only registers 0x40 / 0x48)
-    input logic [127:0] tx_crdt_status
+    // H2C state for the debug registers (pcie_status 0x038)
+    output logic [63:0] h2c_dbg
 );
 
   //=========================================================================
@@ -244,8 +245,6 @@ module dma_engine
           8'h28:   s_axi_rdata <= {56'b0, burst_len_reg};
           8'h30:   s_axi_rdata <= wb_addr;
           8'h38:   s_axi_rdata <= {32'b0, wb_seq};
-          8'h40:   s_axi_rdata <= tx_crdt_status[63:0];  // TX credits per type
-          8'h48:   s_axi_rdata <= tx_crdt_status[127:64];  // TLPs before credit init
           default: s_axi_rdata <= 64'hDEAD_DEAD;
         endcase
         s_axi_arready <= 0;
@@ -374,7 +373,8 @@ module dma_engine
   // H2C Engine with Burst Support
   //=========================================================================
   dma_h2c #(
-      .DW(DW)
+      .DW(DW),
+      .MAX_RD(MAX_RD)
   ) u_h2c (
       .clk,
       .rst_n,
@@ -413,7 +413,8 @@ module dma_engine
       .m_local_wready,
       .m_local_bresp,
       .m_local_bvalid,
-      .m_local_bready
+      .m_local_bready,
+      .dbg(h2c_dbg)
   );
 
   //=========================================================================
@@ -520,13 +521,16 @@ endmodule
 
 //=============================================================================
 // H2C Engine: Host → FPGA
-// Per chunk: one host read burst (one MRd), then one local write burst with
-// strobes on the transfer's first and last QW.
+// A read issuer sends one host read burst (one MRd) per chunk, up to MAX_RD
+// ahead; the write side takes the chunks in order, receives each one's R
+// beats and writes them as one local burst with strobes on the transfer's
+// first and last QW.
 //=============================================================================
 module dma_h2c
   import rtile_pkg::*;
 #(
-    parameter int DW = 64
+    parameter int DW     = 64,
+    parameter int MAX_RD = 1    // host reads issued ahead (bridge read slots)
 ) (
     input logic clk,
     input logic rst_n,
@@ -568,7 +572,10 @@ module dma_h2c
     input  logic            m_local_wready,
     input  logic [     1:0] m_local_bresp,
     input  logic            m_local_bvalid,
-    output logic            m_local_bready
+    output logic            m_local_bready,
+
+    // State for the debug registers (pcie_status 0x038)
+    output logic [63:0] dbg
 );
 
   localparam int Q = DW / 64;
@@ -576,6 +583,8 @@ module dma_h2c
 
   initial begin
     if (DW < 64 || DW > 1024 || (DW & (DW - 1)) != 0) $error("dma_h2c: DW must be 64..1024");
+    if (MAX_RD < 1 || MAX_RD > 64 || (MAX_RD & (MAX_RD - 1)) != 0)
+      $error("dma_h2c: MAX_RD must be a power of 2, 1..64");
   end
 
   // Chunk buffer stored source-aligned: QW q = (chunk QW) + (source lane
@@ -585,12 +594,23 @@ module dma_h2c
   localparam int LQS = (LQ > 0) ? LQ : 1;  // width of a bank index
   logic [63:0] bmem[Q][NR];
 
+  // Lane of a QW address and beats - 1 of a burst of n QWs starting there
+  function automatic logic [5:0] lane_of(input logic [63:0] a);
+    return 6'((a >> 3) & (64'(Q) - 64'd1));
+  endfunction
+  function automatic logic [7:0] nbeats_m1(input logic [5:0] off, input logic [6:0] n);
+    return 8'(((9'(off) + 9'(n) + 9'(Q - 1)) >> LQ) - 9'd1);
+  endfunction
+
+  // Transfer geometry from the start registers
+  wire [32:0] span = {30'b0, host_addr[2:0]} + {1'b0, length} + 33'd7;
+  wire [ 2:0] end_off = 3'(host_addr[2:0] + length[2:0]);  // (off + len) mod 8
+
+  // Write-side state (declared first: the issuer waits for DONE_STATE)
   typedef enum logic [3:0] {
     IDLE,
-    CALC_BURST,
-    CALC_MIN,
-    CALC_BEATS,
-    RD_ADDR,
+    W_POP,
+    W_PLAN,
     RD_DATA,
     WR_ADDR,
     WR_DATA,
@@ -599,12 +619,133 @@ module dma_h2c
   } state_e;
 
   state_e state;
-  logic [63:0] cur_host;  // 8-byte aligned
+
+  //===========================================================================
+  // Read issuer: plans the chunks (dma_chunk limits) and sends one host read
+  // per chunk, up to MAX_RD ahead of the write side. Each chunk goes into
+  // the chunk FIFO {QWs, host lane, host beats - 1, last}; the bridge returns
+  // the read data in request order, so the write side takes the chunks in
+  // the same order.
+  //===========================================================================
+  typedef enum logic [2:0] {
+    I_IDLE,
+    I_CALC_BURST,
+    I_CALC_MIN,
+    I_CALC_BEATS,
+    I_ADDR,
+    I_WAIT
+  } istate_e;
+  istate_e istate;
+  logic [63:0] rd_host;  // 8-byte aligned
+  logic [29:0] rd_left;  // QWs not yet requested
+  logic [6:0] lim_len, lim_addr, lim_len_r, lim_addr_r;
+  logic [6:0] i_chunk;
+  logic [5:0] i_off;
+  localparam int LMR = (MAX_RD > 1) ? $clog2(MAX_RD) : 1;
+  logic [LMR:0] inflight;  // reads issued whose data is not all received
+
+  dma_chunk u_chunk (
+      .cur_host  (rd_host),
+      .beats_left(rd_left),
+      .burst_len,
+      .align64,
+      .lim_len,
+      .lim_addr
+  );
+
+  // Chunk FIFO (registers, depth MAX_RD; not a RAM: on 0x40 the inferred
+  // RAM's output register drove the whole write-side plan, -0.313 ns)
+  localparam int CW = 7 + 6 + 8 + 1;
+  (* ramstyle = "logic" *) logic [CW-1:0] cf[MAX_RD];
+  logic [LMR:0] cf_wp, cf_rp;
+  wire cf_empty = cf_wp == cf_rp;
+  wire [LMR-1:0] cf_wi = cf_wp[LMR-1:0] & LMR'(MAX_RD - 1);
+  wire [LMR-1:0] cf_ri = cf_rp[LMR-1:0] & LMR'(MAX_RD - 1);
+  wire ar_fire = m_host_arvalid && m_host_arready;
+  logic cf_pop;  // write side takes the head chunk
+  logic rd_chunk_done;  // write side has received all R beats of a chunk
+
+  assign m_host_arsize   = 3'(LQ + 3);  // DW/8 bytes per beat
+  assign m_host_arburst  = 2'b01;  // INCR
+  assign m_local_awsize  = 3'(LQ + 3);
+  assign m_local_awburst = 2'b01;
+
+  always_ff @(posedge clk) begin
+    if (istate == I_ADDR && ar_fire)
+      cf[cf_wi] <= {i_chunk, i_off, m_host_arlen, rd_left == 30'(i_chunk)};
+  end
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      istate <= I_IDLE;
+      rd_host <= 0;
+      rd_left <= 0;
+      lim_len_r <= 0;
+      lim_addr_r <= 0;
+      i_chunk <= 0;
+      i_off <= 0;
+      inflight <= 0;
+      cf_wp <= 0;
+      m_host_araddr <= 0;
+      m_host_arlen <= 0;
+      m_host_aruser <= 0;
+      m_host_arvalid <= 0;
+    end else begin
+      inflight <= inflight + (LMR + 1)'(istate == I_ADDR && ar_fire) - (LMR + 1)'(rd_chunk_done);
+      case (istate)
+        I_IDLE: begin
+          if (start && length > 0) begin
+            rd_host <= {host_addr[63:3], 3'b0};
+            rd_left <= span[32:3];
+            istate  <= I_CALC_BURST;
+          end
+        end
+        I_CALC_BURST: begin
+          lim_len_r <= lim_len;
+          lim_addr_r <= lim_addr;
+          istate <= I_CALC_MIN;
+        end
+        I_CALC_MIN: begin
+          i_chunk <= (lim_len_r < lim_addr_r) ? lim_len_r : lim_addr_r;
+          i_off   <= lane_of(rd_host);
+          istate  <= I_CALC_BEATS;
+        end
+        I_CALC_BEATS: begin
+          // Room for one more read (data not yet received by the write side)
+          if (inflight < (LMR + 1)'(MAX_RD)) begin
+            m_host_araddr  <= rd_host;
+            m_host_arlen   <= nbeats_m1(i_off, i_chunk);
+            m_host_aruser  <= i_chunk;
+            m_host_arvalid <= 1;
+            istate         <= I_ADDR;
+          end
+        end
+        I_ADDR: begin
+          if (ar_fire) begin
+            m_host_arvalid <= 0;
+            cf_wp <= cf_wp + 1'b1;
+            rd_host <= rd_host + {54'b0, i_chunk, 3'b000};
+            rd_left <= rd_left - 30'(i_chunk);
+            istate <= (rd_left == 30'(i_chunk)) ? I_WAIT : I_CALC_BURST;
+          end
+        end
+        I_WAIT: begin
+          // All reads issued; back to idle with the write side
+          if (state == DONE_STATE) istate <= I_IDLE;
+        end
+        default: istate <= I_IDLE;
+      endcase
+    end
+  end
+
+  //===========================================================================
+  // Write side: per chunk from the FIFO, receive its R beats into the
+  // chunk buffer, then one local write burst with strobes on the
+  // transfer's first and last QW
+  //===========================================================================
   logic [33:0] cur_local;  // 8-byte aligned
-  logic [29:0] beats_left;  // QWs left in the transfer
   logic [6:0] chunk;  // QWs in this chunk
-  logic [6:0] lim_len, lim_addr, lim_len_r, lim_addr_r;  // chunk limits
-  logic last_chunk;  // this chunk ends the transfer (registered)
+  logic last_chunk;  // this chunk ends the transfer
   logic [7:0] first_strb, last_strb;
   logic first_pending;
   logic [5:0] off_h, off_l;  // QW lane of the first QW, host / local side
@@ -618,35 +759,11 @@ module dma_h2c
   logic signed [1:0] bofs[Q];
   logic [63:0] bank_out[Q];
 
-
-  dma_chunk u_chunk (
-      .cur_host,
-      .beats_left,
-      .burst_len,
-      .align64,
-      .lim_len,
-      .lim_addr
-  );
-
   assign busy = (state != IDLE) && (state != DONE_STATE);
   assign done = (state == DONE_STATE);
-
-  assign m_host_arsize = 3'(LQ + 3);  // DW/8 bytes per beat
-  assign m_host_arburst = 2'b01;  // INCR
-  assign m_local_awsize = 3'(LQ + 3);
-  assign m_local_awburst = 2'b01;
-
-  // Transfer geometry from the start registers
-  wire [32:0] span = {30'b0, host_addr[2:0]} + {1'b0, length} + 33'd7;
-  wire [ 2:0] end_off = 3'(host_addr[2:0] + length[2:0]);  // (off + len) mod 8
-
-  // Lane of a QW address and beats - 1 of a burst of n QWs starting there
-  function automatic logic [5:0] lane_of(input logic [63:0] a);
-    return 6'((a >> 3) & (64'(Q) - 64'd1));
-  endfunction
-  function automatic logic [7:0] nbeats_m1(input logic [5:0] off, input logic [6:0] n);
-    return 8'(((9'(off) + 9'(n) + 9'(Q - 1)) >> LQ) - 9'd1);
-  endfunction
+  assign cf_pop = state == W_POP && !cf_empty;
+  assign rd_chunk_done = state == RD_DATA && m_host_rvalid && m_host_rready &&
+                         (m_host_rlast || rbeat == nb_h);
 
   // Gather: local W beat from the buffer at gp
   logic [  DW-1:0] g_data;
@@ -664,8 +781,7 @@ module dma_h2c
 
   // Bank rows: no reset (timing: brow is the block RAM read address; a
   // reset there fans out to every RAM port). Loaded before the first gather.
-  wire brow_load = state == RD_DATA && m_host_rvalid && m_host_rready &&
-                   (m_host_rlast || rbeat == nb_h);
+  wire brow_load = rd_chunk_done;
   wire brow_inc = (state == WR_ADDR && m_local_awvalid && m_local_awready) ||
                   (state == WR_DATA && m_local_wvalid && m_local_wready && !m_local_wlast);
   always_ff @(posedge clk) begin
@@ -683,12 +799,8 @@ module dma_h2c
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       state <= IDLE;
-      cur_host <= 0;
       cur_local <= 0;
-      beats_left <= 0;
       chunk <= 0;
-      lim_len_r <= 0;
-      lim_addr_r <= 0;
       last_chunk <= 0;
       first_strb <= 0;
       last_strb <= 0;
@@ -699,61 +811,49 @@ module dma_h2c
       wbeat <= 0;
       nb_h <= 0;
       nb_l <= 0;
+      cf_rp <= 0;
       for (int j = 0; j < Q; j++) gp[j] <= 10'(j);
       for (int b = 0; b < Q; b++) begin
         rsel[b] <= LQS'(b);
         bofs[b] <= '0;
       end
-      m_host_araddr <= 0;
-      m_host_arlen <= 0;
-      m_host_aruser <= 0;
-      m_host_arvalid <= 0;
-      m_host_rready <= 0;
-      m_local_awaddr <= 0;
-      m_local_awlen <= 0;
+      m_host_rready   <= 0;
+      m_local_awaddr  <= 0;
+      m_local_awlen   <= 0;
       m_local_awvalid <= 0;
-      m_local_wdata <= 0;
-      m_local_wstrb <= 0;
-      m_local_wlast <= 0;
-      m_local_wvalid <= 0;
-      m_local_bready <= 0;
+      m_local_wdata   <= 0;
+      m_local_wstrb   <= 0;
+      m_local_wlast   <= 0;
+      m_local_wvalid  <= 0;
+      m_local_bready  <= 0;
     end else begin
       case (state)
         IDLE: begin
           if (start && length > 0) begin
-            cur_host <= {host_addr[63:3], 3'b0};
             cur_local <= {local_addr[33:3], 3'b0};
-            beats_left <= span[32:3];
             first_strb <= 8'hFF << host_addr[2:0];
             last_strb <= (end_off == 3'd0) ? 8'hFF : (8'hFF >> (4'd8 - {1'b0, end_off}));
             first_pending <= 1;
-            state <= CALC_BURST;
+            state <= W_POP;
           end
         end
 
-        CALC_BURST: begin
-          lim_len_r <= lim_len;
-          lim_addr_r <= lim_addr;
-          state <= CALC_MIN;
+        W_POP: begin
+          // Next chunk, in the order the reads were issued
+          if (!cf_empty) begin
+            {chunk, off_h, nb_h, last_chunk} <= cf[cf_ri];
+            cf_rp <= cf_rp + 1'b1;
+            off_l <= lane_of({30'b0, cur_local});
+            rbeat <= 0;
+            state <= W_PLAN;
+          end
         end
 
-        CALC_MIN: begin
-          chunk <= (lim_len_r < lim_addr_r) ? lim_len_r : lim_addr_r;
-          off_h <= lane_of(cur_host);
-          off_l <= lane_of({30'b0, cur_local});
-          rbeat <= 0;
-          state <= CALC_BEATS;
-        end
-
-        CALC_BEATS: begin
-          // Beats of both bursts from the registered chunk (timing: not in
-          // the same cycle as the chunk limits)
-          nb_h <= nbeats_m1(off_h, chunk);
+        W_PLAN: begin
+          // Local burst and gather tables, d = source lane offset -
+          // destination lane offset: lane j reads bank (j + d) mod Q; bank b
+          // is read by lane jb = (b - d) mod Q at row beat + floor((jb + d) / Q)
           nb_l <= nbeats_m1(off_l, chunk);
-          last_chunk <= (beats_left == 30'(chunk));
-          // Gather tables, d = source lane offset - destination lane offset:
-          // lane j reads bank (j + d) mod Q; bank b is read by lane
-          // jb = (b - d) mod Q at row beat + floor((jb + d) / Q)
           for (int j = 0; j < Q; j++)
           rsel[j] <= LQS'((j + int'(off_h) - int'(off_l) + Q) & (Q - 1));
           for (int b = 0; b < Q; b++) begin
@@ -762,20 +862,8 @@ module dma_h2c
             tt = jb + int'(off_h) - int'(off_l);
             bofs[b] <= (tt < 0) ? -2'sd1 : (tt >= Q) ? 2'sd1 : 2'sd0;
           end
-          state <= RD_ADDR;
-        end
-
-        RD_ADDR: begin
-          // One host read per chunk (one MRd of up to 512 B)
-          m_host_araddr  <= cur_host;
-          m_host_arlen   <= nb_h;
-          m_host_aruser  <= chunk;
-          m_host_arvalid <= 1;
-          if (m_host_arvalid && m_host_arready) begin
-            m_host_arvalid <= 0;
-            m_host_rready <= 1;
-            state <= RD_DATA;
-          end
+          m_host_rready <= 1;
+          state <= RD_DATA;
         end
 
         RD_DATA: begin
@@ -784,7 +872,6 @@ module dma_h2c
             rbeat <= rbeat + 8'd1;
             if (m_host_rlast || rbeat == nb_h) begin
               m_host_rready <= 0;
-              cur_host <= cur_host + {54'b0, chunk, 3'b000};
               for (int j = 0; j < Q; j++) gp[j] <= 10'(j) - 10'(off_l);
               state <= WR_ADDR;
             end
@@ -829,11 +916,7 @@ module dma_h2c
           if (m_local_bvalid && m_local_bready) begin
             m_local_bready <= 0;
             cur_local <= cur_local + {24'b0, chunk, 3'b000};
-            if (last_chunk) state <= DONE_STATE;
-            else begin
-              beats_left <= beats_left - 30'(chunk);
-              state <= CALC_BURST;
-            end
+            state <= last_chunk ? DONE_STATE : W_POP;
           end
         end
 
@@ -845,6 +928,33 @@ module dma_h2c
       endcase
     end
   end
+
+  // Debug: both state machines, reads in flight, chunk FIFO pointers and
+  // the handshake signals of both ports
+  assign dbg = {
+    4'(istate),
+    4'(state),
+    7'(inflight),
+    7'(cf_wp),
+    7'(cf_rp),
+    rbeat,
+    wbeat,
+    m_host_arvalid,
+    m_host_arready,
+    m_host_rvalid,
+    m_host_rready,
+    m_local_awvalid,
+    m_local_awready,
+    m_local_wvalid,
+    m_local_wready,
+    m_local_bvalid,
+    m_local_bready,
+    9'b0
+  };
+
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire unused_h2c = cf_pop | (|m_host_rresp) | (|m_local_bresp);
+  /* verilator lint_on UNUSEDSIGNAL */
 endmodule
 
 //=============================================================================

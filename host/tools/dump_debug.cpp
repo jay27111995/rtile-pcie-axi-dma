@@ -1122,7 +1122,7 @@ void usage(const char *prog) {
   printf("      ddr test [start] [count] [seed]  pattern write + read-back, "
          "bursts\n");
   printf("                                 (8 GB = 134217728 bursts)\n");
-  printf("\nExample: %s 0000:b1:00.0 test\n", prog);
+  printf("\nExample: %s 0000:01:00.0 test\n", prog);
 }
 
 //=============================================================================

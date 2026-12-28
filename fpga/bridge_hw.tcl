@@ -54,6 +54,7 @@ add_fileset_file top.sv SYSTEM_VERILOG PATH top.sv
 add_fileset_file rx_seg_fifo.sv SYSTEM_VERILOG PATH rx_seg_fifo.sv
 add_fileset_file tx_rl_adapter.sv SYSTEM_VERILOG PATH tx_rl_adapter.sv
 add_fileset_file msix_table.sv SYSTEM_VERILOG PATH msix_table.sv
+add_fileset_file pcie_status.sv SYSTEM_VERILOG PATH pcie_status.sv
 add_fileset_file ddr_test.sv SYSTEM_VERILOG PATH ddr_test.sv
 add_fileset_file ddr_axi.sv SYSTEM_VERILOG PATH ddr_axi.sv
 add_fileset_file ddr4_ctrl.sv SYSTEM_VERILOG PATH ddr4_ctrl.sv

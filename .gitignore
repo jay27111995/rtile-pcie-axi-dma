@@ -39,3 +39,7 @@ tb/obj_dir_burst/
 tb/obj_dir_dma_burst/
 tb/obj_rtile_model_test
 __pycache__/
+
+# Local machine details for agents (not shared)
+AGENTS.local.md
+CLAUDE.local.md

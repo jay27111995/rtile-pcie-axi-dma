@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased - host reads in flight
+
+**H2C keeps up to `MAX_RD` host reads in flight (in-order read-ahead).
+Build 0x4D (32 reads, 512-bit, timing met): H2C to DDR4 10062 MB/s at 16
+MB, 10105 MB/s at 4 GB - 1 (630 MB/s with one read, 0x41). See [9.4.12](docs/9-performance.md#9412-host-reads-in-flight-builds-0x41--0x42--0x47--0x4d).**
+
+- Bridge: `MAX_RD` read slots in a ring, MRd tag = slot, CplDs of any tag
+  in any order into a banked read buffer, R beats in request order
+  ([2.2.4](docs/2-pcie-bridge/mas.md#224-host-read-path-mrd)). CplD beats
+  now count only when taken (`rx_st_ready`): with reads in flight a CplD
+  can be in progress while TX sends the next MRd.
+- DMA H2C: read issuer (chunk planning, up to `MAX_RD` ahead) and write
+  side linked by a chunk FIFO
+  ([3.2.4](docs/3-dma-engine/mas.md#324-h2c-engine)).
+- `DMA_MAX_RD` in `top` / `axi_bridge_hw`, `build_fpga.sh <rev> [width]
+  [max_reads]` (SOF `-rd<n>`), `DMA_RD=<n>` for `run.sh` /
+  `build_sim_server.sh`.
+- PCIe status page at BAR0 0xA000: TX credit registers moved there from
+  DMA 0x40 / 0x48, CAPS (`MAX_RD`) at 0xA010; `dma_test credits` prints
+  it. Unmapped space is 0xB000-0xFFFF.
+- `tb_rtile`: host read model with latency, jitter and reordered CplDs
+  (`TB_CPL_LAT`, `TB_CPL_JIT`, `TB_CPL_REORDER`), tag reuse check; test 33
+  (reads in flight). 35/35 checks at 1-64 reads and all widths.
+- Builds 0x3F / 0x40 failed setup (new R-side and chunk FIFO paths);
+  0x41 (1 read) +0.009 ns, 0x42 (8 reads) 0.000 ns.
+- 16 / 32 reads (0x43-0x4E): CplD beats registered before the slot
+  lookup, one-hot tag, MRd pending and header fields in registers, slot
+  state without reset and in registers, own reset chain for `ddr_test`.
+- `rx_seg_fifo`: drains one segment per cycle (was one every 2 cycles, 8
+  GB/s) and absorbs 128 cycles after `rx_ready` drops (was 33). With 32
+  reads in flight the old FIFO overflowed and lost CplDs (H2C hang on
+  0x49 / 0x4A); new `run_rx_fifo.sh` drain-rate test.
+- Debug registers 0xA018-0xA038 (slot pointers, `s_sent`, CplD / MRd
+  counters, RX FIFO overflow, H2C state), printed by `dma_test` on a
+  timeout and by `dma_test <dev> rddbg`.
+- `ddr_axi`: own read-request strobe (timing).
+- Removed the stale `tb_dma.cpp` / `run_dma.sh` (covered by
+  `run_dma_burst_test.sh`, which takes `DMA_RD=<n>`); shell scripts
+  formatted with `shfmt`.
+
 ## Unreleased - DDR4 bring-up
 
 **On-board DDR4 channel 0 (8 GB) reached through the EMIF hard PHY in
@@ -46,7 +86,7 @@ Hardware-verified at 64 (0x2F), 256 (0x30) and 512 bits (0x2E), same RTL;
 Performance).**
 
 ### Configurable DMA datapath width (after 0x21)
-See [DMA Datapath Width](docs/3-dma-engine/datapath-width.md).
+See [3.1.2.1](docs/3-dma-engine/spec.md#3121-dw-datapath-width) and [3.2.6](docs/3-dma-engine/mas.md#326-datapath).
 - `DMA_DATA_W` (64 / 128 / 256 / 512 / 1024, default 512) sets the AXI data
   width of the DMA engine's local and host ports, the bridge's host port
   and the local RAM. BAR access stays 64-bit (lane adapter in `top`).

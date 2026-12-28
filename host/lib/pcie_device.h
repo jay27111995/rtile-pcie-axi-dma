@@ -105,7 +105,7 @@ class Device {
 public:
   virtual ~Device() = default;
 
-  // spec: PCI BDF ("0000:b1:00.0") or "sim" / "simulation".
+  // spec: PCI BDF (e.g. "0000:01:00.0") or "sim" / "simulation".
   // Hardware: binds through vfio-pci and enables Memory Space + Bus Master.
   static std::unique_ptr<Device> open(const std::string &spec);
 

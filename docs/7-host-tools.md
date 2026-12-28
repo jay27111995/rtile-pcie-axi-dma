@@ -3,7 +3,7 @@
 ## 7.1 Overview
 
 All tools support both hardware and simulation modes:
-- **Hardware**: `sudo ./tool <pcie_device>` (e.g., `0000:b1:00.0`)
+- **Hardware**: `sudo ./tool <pcie_device>`: the endpoint's PCI address (`$PCIE_EP` below, from `lspci -d 1234:cafe`)
 - **Simulation**: `./tool sim` (connects to sim_server)
 
 ## 7.2 Building
@@ -43,12 +43,12 @@ The primary debugging tool with sniffer control and trace display.
 
 ```bash
 # Self-test
-sudo ./dump_debug 0000:b1:00.0 test
+sudo ./dump_debug $PCIE_EP test
 
 # Capture DMA trace
-sudo ./dump_debug 0000:b1:00.0 start
-sudo ./dma_test 0000:b1:00.0 c2h 64
-sudo ./dump_debug 0000:b1:00.0 dma 10
+sudo ./dump_debug $PCIE_EP start
+sudo ./dma_test $PCIE_EP c2h 64
+sudo ./dump_debug $PCIE_EP dma 10
 
 # Simulation mode
 ./dump_debug sim test
@@ -88,7 +88,7 @@ sudo ./dma_test <device> <command> [size] [iterations]
 
 | Command               | Description                                       |
 |-----------------------|---------------------------------------------------|
-| `credits`             | TX credits the R-Tile granted per type (P / NP / CPL): init done, infinite or the header / data credits held, TLPs sent before credit init (DMA registers 0x40 / 0x48) |
+| `credits`             | TX credits the R-Tile granted per type (P / NP / CPL): init done, infinite or the header / data credits held, TLPs sent before credit init (PCIe status page, BAR0 0xA000 / 0xA008) |
 | `h2c`, `c2h`, `all`   | Polled transfer (done bit), byte-exact: any size 1-4096, every byte in the range checked and the bytes up to one QW past it must stay untouched |
 | `h2c_irq`, `c2h_irq`  | Transfer completed by MSI-X vector 0, timed       |
 | `irq`                 | Both directions with MSI-X                        |
@@ -108,9 +108,9 @@ programs the MSI-X table; this needs a v3 bitstream (MSI-X capability).
 ### 7.4.2 Examples
 
 ```bash
-sudo ./dma_test 0000:b1:00.0 h2c 64    # Host to FPGA
-sudo ./dma_test 0000:b1:00.0 c2h 256   # FPGA to host
-sudo ./dma_test 0000:b1:00.0 irq 4096 100  # MSI-X completion, 100 runs
+sudo ./dma_test $PCIE_EP h2c 64    # Host to FPGA
+sudo ./dma_test $PCIE_EP c2h 256   # FPGA to host
+sudo ./dma_test $PCIE_EP irq 4096 100  # MSI-X completion, 100 runs
 ./dma_test sim h2c 64                   # Simulation
 ./dma_test sim irq 256 5                # Simulation, MSI-X
 ```
@@ -121,10 +121,10 @@ DMA bandwidth to and from the 4 KB local RAM, BAR MMIO rate and data
 checks, on hardware or against `sim_server`.
 
 ```bash
-sudo ./bw_test 0000:b1:00.0 all           # bar, verify 4 KB, h2c, c2h, latency
-sudo ./bw_test 0000:b1:00.0 bar 100000    # back-to-back BAR writes, reads, read-back
-sudo ./bw_test 0000:b1:00.0 verify 4096   # H2C and C2H data check
-sudo ./bw_test 0000:b1:00.0 h2c 4096 1000
+sudo ./bw_test $PCIE_EP all           # bar, verify 4 KB, h2c, c2h, latency
+sudo ./bw_test $PCIE_EP bar 100000    # back-to-back BAR writes, reads, read-back
+sudo ./bw_test $PCIE_EP verify 4096   # H2C and C2H data check
+sudo ./bw_test $PCIE_EP h2c 4096 1000
 ./bw_test sim all
 ```
 
@@ -142,12 +142,12 @@ Before running hardware tests:
 
 ```bash
 # Unbind from kernel driver
-echo 0000:b1:00.0 | sudo tee /sys/bus/pci/devices/0000:b1:00.0/driver/unbind
+echo $PCIE_EP | sudo tee /sys/bus/pci/devices/$PCIE_EP/driver/unbind
 
 # Bind to VFIO
 sudo modprobe vfio-pci
-echo vfio-pci | sudo tee /sys/bus/pci/devices/0000:b1:00.0/driver_override
-echo 0000:b1:00.0 | sudo tee /sys/bus/pci/drivers/vfio-pci/bind
+echo vfio-pci | sudo tee /sys/bus/pci/devices/$PCIE_EP/driver_override
+echo $PCIE_EP | sudo tee /sys/bus/pci/drivers/vfio-pci/bind
 ```
 
 **Test hooks (environment variables)**
@@ -174,7 +174,7 @@ All tools use one interface, `pcie::Device` (`pcie_device.h`), so the same
 code runs on hardware and against the co-simulation.
 
 ```cpp
-auto dev = pcie::Device::open("0000:b1:00.0");  // or "sim"
+auto dev = pcie::Device::open(getenv("PCIE_EP")); // a BDF or "sim"
 pcie::Bar &bar = dev->bar(0);                    // read32/64, write32/64
 auto buf = dev->allocDma(4096, 0x100000000);     // DMA buffer at a fixed IOVA
 buf->write64(0, pattern);                        // CPU access (HW and sim)
