@@ -64,7 +64,7 @@ master sniffer the DMA engine's host port.
 | PCIe | R-Tile Gen5 x16 endpoint; trains at **Gen4 x16** (16 GT/s per lane, ~31.5 GB/s per direction) because the host root port (Ice Lake) is Gen4 |
 | Core clock | 500 MHz (R-Tile `coreclkout`) |
 | DMA datapath | `DMA_DATA_W` = 64..1024 bits, default 512 ([3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)) |
-| Host reads in flight | `DMA_MAX_RD` = 1..64, default 1; 32 in the v7 build 0x4D ([3.1.2.3](3-dma-engine/spec.md#3123-max_rd-host-reads-in-flight)) |
+| Host reads in flight | `DMA_MAX_RD` = 1..64, default 1; 64 in the v8 build 0x63, 32 in 0x64 ([3.1.2.3](3-dma-engine/spec.md#3123-max_rd-host-reads-in-flight)) |
 | BAR access | 64-bit AXI, one QW per access |
 | TLP size | up to 512 B (MPS of the IP and the host) |
 | DDR4 | DDR4-2666 x64 (8 GB, channel comp0), afi_clk 333 MHz, 21.3 GB/s peak |
@@ -168,7 +168,9 @@ Resets:
 2. The engine splits the transfer into chunks of up to 512 B, never
    crossing a 4 KB host boundary.
 3. Per chunk: H2C reads host memory (one MRd, CplDs back) and writes local
-   memory; C2H reads local memory and writes host memory (one MWr).
+   memory; C2H reads local memory and writes host memory (one MWr). Both
+   read ahead (H2C up to `MAX_RD` host reads, C2H up to 8 local reads) and
+   stream each R beat into a W beat, so chunks overlap (v8).
 4. Completion: optional record in host memory, `status.done`, optional
    MSI-X vector 0, in that order (posted ordering: C2H data is in host
    memory before the record and the interrupt).

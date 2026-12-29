@@ -184,8 +184,8 @@ Build 0x3C, afi_clk 334.1 MHz (MB/s, NUMA-pinned host tool):
 |------|------------|
 | Pattern test write / read + check, 1 MB - 8 GB | 19100 / 19150 (90 % of 21.3 GB/s) |
 | C2H from DDR4, 1 MB / 16 MB | 3135 / 3152 (equal to C2H from the local RAM); v8 with read-ahead (0x5B): 11163 / 11732 ([9.4.15](../9-performance.md#9415-design-v8-c2h-read-ahead-builds-0x59-0x5c)); with 32 lines in flight (0x5F): 11775 / 15937, 16376 at 4 GB - 1 ([9.4.16](../9-performance.md#9416-design-v8-rx-in-every-tx-state-ddr4-reads-in-block-ram-builds-0x5d-0x60)); with the bridge AW queue (0x63): 19101 at 4 GB - 1, the channel's read rate ([9.4.17](../9-performance.md#9417-design-v8-c2h-at-the-ddr4-read-rate-builds-0x61-0x64)) |
-| H2C to DDR4, 1 MB / 16 MB | 628 / 625 (limited by one host read outstanding); v7 with 32 host reads in flight (0x4D): 9651 / 10062 ([9.4.12](../9-performance.md#9412-design-v7-host-reads-in-flight-builds-0x41-0x4d)) |
-| Single transfers of 256 MB - 4 GB - 1 (0x3E) | H2C 655-658, C2H 3139, byte-exact, also ending at the top of the 8 GB; 0x4D: H2C 10049-10105 |
+| H2C to DDR4, 1 MB / 16 MB | 628 / 625 (limited by one host read outstanding); v7 with 32 host reads in flight (0x4D): 9651 / 10062 ([9.4.12](../9-performance.md#9412-design-v7-host-reads-in-flight-builds-0x41-0x4d)); v8 with 64 (0x63): 12282 / 15746 ([9.4.17](../9-performance.md#9417-design-v8-c2h-at-the-ddr4-read-rate-builds-0x61-0x64)) |
+| Single transfers of 256 MB - 4 GB - 1 (0x3E) | H2C 655-658, C2H 3139, byte-exact, also ending at the top of the 8 GB; 0x4D: H2C 10049-10105; 0x63: H2C 15663-15939, C2H 19093-19101 |
 
 A row miss costs tRP + tRCD (about 27 ns) because requests are served in
 order; sequential traffic misses once per 32 KB.

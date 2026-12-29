@@ -156,6 +156,7 @@ echo $PCIE_EP | sudo tee /sys/bus/pci/drivers/vfio-pci/bind
 | Variable | Effect |
 |----------|--------|
 | `PCIE_IOMMU=auto\|iommufd\|container` | IOMMU backend (hardware) |
+| `DMA_TEST_PERF=1` | `dma_test ddr`: after each transfer print the DMA perf counters (busy cycles, cycles per 512 B, each stall as a share; v8 builds from 0x61, older ones read `0xDEADDEAD`) |
 | `DMA_TEST_DDR=N` | `dma_test ddr`: byte offset in the 8 GB DDR4 (default 0); offset + size beyond 8 GB is refused. Host and DDR start must have the same byte offset in 8 B (`DMA_TEST_OFFSET` adds to both), else the engine refuses the start |
 | `DMA_TEST_OFFSET=N` | `dma_test h2c/c2h`: start N bytes into the buffer and the RAM (same offset on both sides, as the engine requires) |
 | `DMA_TEST_BURST_LEN=N` | `dma_test`: DMA `burst_len` (max 8 B beats per TLP, 1-64, default 64 = 512 B). `4` gives the 32 B TLPs of v3 (up to 0x1C), `16` the 128 B TLPs of v4 (0x1D) |

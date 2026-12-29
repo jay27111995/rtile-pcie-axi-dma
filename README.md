@@ -9,9 +9,14 @@ Intel Agilex 7 R-Tile (PCIe Gen5 x16).
 - **Bidirectional DMA** between host memory and FPGA local memory (4 KB
   on-chip RAM or 8 GB DDR4), byte-exact lengths (1 B - 4 GB - 1) in
   variable-length TLPs of up to 512 B, with R-Tile TX credit checks
-- **Host reads in flight** (H2C read-ahead, 1-64, build parameter): with 32,
-  H2C to DDR4 runs at 10.1 GB/s (0.63 GB/s with one); C2H 3.15 GB/s
+- **Streaming DMA** with read-ahead in both directions (no chunk buffers):
+  H2C to DDR4 15.9 GB/s with 64 host reads in flight (the bridge's RX
+  path, 16 GB/s), C2H from DDR4 19.1 GB/s (the DDR4 read rate), Gen4 x16,
+  build 0x63 ([9.4.17](docs/9-performance.md#9417-design-v8-c2h-at-the-ddr4-read-rate-builds-0x61-0x64))
+- **Host reads in flight** (1-64, build parameter, Extended Tag above 32)
 - **Own DDR4 controller** (DDR4-2666 x64, 8 GB): 19.1 GB/s on the FPGA
+- **DMA performance counters**: per transfer, where the engine waits
+  (`dma_test ddr` with `DMA_TEST_PERF=1`)
 - **Configurable DMA datapath width** (64-1024 bits, default 512; 512 meets
   timing at 500 MHz)
 - **MSI-X interrupt** or **completion write-back** on DMA completion
@@ -24,7 +29,7 @@ Intel Agilex 7 R-Tile (PCIe Gen5 x16).
 ### Simulation
 
 ```bash
-cd tb && ./run.sh           # Run all 33 integration tests (DMA_W=64..1024, default 512; DMA_RD=1..64)
+cd tb && ./run.sh           # Run all 35 integration tests (DMA_W=64..1024, default 512; DMA_RD=1..64)
 cd tb && ./run_tests.sh     # Run regression + benchmarks
 ```
 
@@ -80,14 +85,14 @@ AI agents: see [AGENTS.md](AGENTS.md).
 
 | Address       | Region            | Description                      |
 |---------------|-------------------|----------------------------------|
-| 0x0000-0x0FFF | DMA Engine        | Control, status, descriptors     |
+| 0x0000-0x0FFF | DMA Engine        | Control, status, perf counters   |
 | 0x1000-0x1FFF | Local RAM         | 4KB buffer (host + DMA access)   |
 | 0x2000-0x3FFF | PCIe Sniffer      | 124-entry TLP trace              |
 | 0x4000-0x5FFF | AXI Slave Sniffer | 128-entry BAR access trace       |
-| 0x6000-0x7FFF | AXI Master Sniffer| 256-entry DMA trace              |
+| 0x6000-0x7FFF | AXI Master Sniffer| 254-entry DMA trace              |
 | 0x8000-0x8FFF | MSI-X             | Table (0x8000) + PBA (0x8800)    |
 | 0x9000-0x9FFF | DDR4 test         | DDR4 controller status and pattern test ([4.1](docs/4-ddr4/spec.md)) |
-| 0xA000-0xAFFF | PCIe status       | TX credit state (read-only)      |
+| 0xA000-0xAFFF | PCIe status       | TX credits, CAPS, read debug (read-only) |
 
 ## Test Status
 
@@ -103,29 +108,6 @@ AI agents: see [AGENTS.md](AGENTS.md).
 | RX segment FIFO (incl. drain rate) | 7/7 PASS |
 
 See [9. Performance](docs/9-performance.md) for detailed measurements and benchmarks.
-
-## TODO: documentation cleanup
-
-To bring the docs closer to common industry practice (design work goes
-on in [8.6](docs/8-build-and-bringup.md#86-known-issues)):
-
-- [x] **Register map as a single source** (SystemRDL, `regs/bar0.rdl`):
-      `regs/gen_regs.py` generates the C header for the host tools
-      (`host/lib/bar0_regs.h`), the SystemVerilog package with the block
-      bases and register offsets (`rtl/bar0_regs_pkg.sv`, used by the BAR
-      decode in `top` and the register decode of the DMA engine, the DDR4
-      block and the PCIe status page) and the register tables in the docs;
-      `--check` fails when an output is out of date. The register logic
-      (start pulses, read-to-clear, trace RAM windows) stays hand-written;
-      the sniffers and `msix_table` still decode with their own constants.
-- [x] **Specification and micro-architecture per block** (chapters 2-5):
-      state machines, buffers, clock domains and reset.
-- [x] **Interface waveforms** (WaveDrom, from simulation VCDs,
-      [6.9](docs/6-verification.md#69-interface-waveforms)): CplD to R
-      beats in the bridge, the DMA chunk sequence, the DDR4 AFI write /
-      read timing.
-- [x] **Verification plan**: features mapped to the tests
-      ([6.6](docs/6-verification.md#66-verification-plan)).
 
 ## License
 

@@ -179,6 +179,11 @@ endpoint's node ([9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)).
 
 ### 8.6.3 Done
 
+- [x] Engine pipelining (v8, 0x51-0x64): H2C and C2H stream with
+      read-ahead (no chunk buffers), 64 host reads in flight, CplDs taken
+      in every TX state, DDR4 read FIFO in block RAM, bridge AW queue; H2C
+      15939 MB/s (RX path), C2H 19101 MB/s (DDR4 read rate) at 4 GB - 1 on
+      0x63; DMA perf counters; AXI master sniffer 254 entries
 - [x] Host reads in flight (v7, 0x4D): 32 in-order MRds, H2C to DDR4
       10062 MB/s at 16 MB; RX FIFO drains one segment per cycle and no
       longer overflows; debug registers 0xA018-0xA038

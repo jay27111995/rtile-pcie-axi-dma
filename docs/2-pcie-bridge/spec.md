@@ -65,7 +65,7 @@ flowchart LR
 | BARs other than BAR0 | TLPs ignored (no completion for a read) |
 | BAR writes over 8 bytes | only the first QW is written; the rest of the payload is dropped |
 | TLP types other than MRd, MWr, CplD | ignored by the bridge (configuration and messages are handled in the IP) |
-| More than `MAX_RD` host MRd / one MWr outstanding | further ARs wait (`arready` low); one MWr at a time |
+| More than `MAX_RD` host MRd outstanding; more than two AWs ahead of the MWr being filled | further ARs / AWs wait (`arready` / `awready` low); MWrs leave one at a time, in AW order |
 | Out-of-order read data (AXI IDs) | R beats return in request order; `rid` is constant |
 | Unsupported Request / Completer Abort for unmapped BAR addresses | reads return 0 with Successful Completion, writes are dropped |
 | MSI-X Enable / Function Mask in config space | not observed (the IP's config output is not enabled); per-vector masks work |

@@ -29,8 +29,8 @@ C2H at the DDR4 channel's read rate; the limits and the next steps are in
 | AXI Data Width | DMA datapath `DMA_DATA_W`, default 512-bit (64 / 256 / 512 hardware-verified, [3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)); BAR access 64-bit |
 | Max Payload Size | 512 bytes (128 DW), DMA `burst_len` 64 (v5 and later; 128 B in v4, 32 B up to v3) |
 | Max Read Request Size | 512 bytes (128 DW) (v5 and later; 128 B in v4, 32 B up to v3) |
-| Host reads in flight | `MAX_RD` (build parameter): 64 in v8 (0x57, Extended Tag), 32 in v7 (0x4D), 1 up to v6 |
-| Host writes (MWr) in flight | two in the bridge (fill and TX buffer) since v8 0x5B, one before; C2H local reads ahead: 4 chunks |
+| Host reads in flight | `MAX_RD` (build parameter): 64 in v8 (0x57 - 0x63, Extended Tag), 32 in v7 (0x4D), 1 up to v6 |
+| Host writes (MWr) in flight | in the bridge: one sent, one filled, two AWs queued (v8, 0x62); one up to v7. C2H local reads ahead: 8 chunks (4 on 0x5B - 0x61) |
 | Local memory | 4 KB on-chip RAM, 8 GB DDR4 (v6 and later, local bit 33) |
 
 ## 9.2 Test Platform
@@ -952,10 +952,9 @@ matters less than the round-trip count while one read is outstanding).
 ### 9.7.2 Phase 2: Multiple Outstanding (Medium)
 Issue multiple MRd requests before waiting for completions. **In-order
 version done** (`MAX_RD`, builds 0x41 / 0x42 / 0x47 / 0x4D, 9.4.12): 32
-reads in flight lift H2C to DDR4 from 630 to 10062 MB/s (16 MB). Next:
-more than one chunk buffer in the engine (streaming R beats into local
-writes), the same pipelining for C2H; out-of-order return with AXI IDs
-adds little on top.
+reads in flight lift H2C to DDR4 from 630 to 10062 MB/s (16 MB). The
+engine pipelining that followed (streaming, C2H read-ahead) is 9.7.5;
+out-of-order return with AXI IDs adds little on top.
 
 **Expected gain:** 2-4x throughput by hiding memory latency (measured:
 16x with 32 reads)
@@ -1035,6 +1034,9 @@ sudo ./dump_debug $PCIE_EP dma 20
 # v6 / v7: sustained DMA to / from DDR4 (host -> DDR4 -> host, byte-exact)
 sudo numactl -N $NODE -m $NODE ./dma_test $PCIE_EP ddr 16777216 10
 DMA_TEST_OFFSET=1 DMA_TEST_DDR=0x100000000 sudo -E numactl -N $NODE -m $NODE ./dma_test $PCIE_EP ddr 4294967295 1
+
+# v8: perf counters per transfer (where the engine waits, 9.4.17)
+DMA_TEST_PERF=1 sudo -E numactl -N $NODE -m $NODE ./dma_test $PCIE_EP ddr 268435456 2
 
 # v7: host reads in flight of the loaded build (CAPS), read path state
 sudo ./dma_test $PCIE_EP credits

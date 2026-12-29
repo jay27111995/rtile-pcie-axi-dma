@@ -1,5 +1,5 @@
-// BAR0 register map: the single source (README "Register map as a single
-// source"). regs/gen_regs.py generates from it:
+// BAR0 register map: the single source (docs/1-overview.md 1.3).
+// regs/gen_regs.py generates from it:
 //   host/lib/bar0_regs.h    offsets, fields, block bases for the host tools
 //   rtl/bar0_regs_pkg.sv    block bases and register offsets for the RTL
 //   docs: the register tables between <!-- regs:<block> --> markers

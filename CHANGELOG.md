@@ -1,6 +1,12 @@
 # Changelog
 
-## v8.0 - in progress (engine pipelining; docs tooling)
+## v8.0 - unreleased (engine pipelining: H2C 15.9 GB/s, C2H 19.1 GB/s)
+
+**Both engines stream with read-ahead; the bridge takes completions in
+every TX state and queues host writes. Build 0x63 (64 host reads, 512-bit,
+timing met): H2C to DDR4 15939 MB/s (the RX path's 16 GB/s), C2H from DDR4
+19101 MB/s (the DDR4 read rate) at 4 GB - 1, Gen4 x16, NUMA-pinned (v7:
+10105 / 3139).**
 
 - H2C streaming: the write side is a planner (pops the chunk, sends its
   local AW at once, computes the lane shift and per-lane selects) and a

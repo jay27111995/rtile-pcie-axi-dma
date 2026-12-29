@@ -104,7 +104,7 @@ sudo ./dma_test $PCIE_EP all
 sudo ./dma_test $PCIE_EP irq
 sudo ./dump_debug $PCIE_EP ddr status | rw | sweep
 sudo ./dump_debug $PCIE_EP ddr test 0 134217728 <seed>   # 8 GB
-sudo ./dma_test $PCIE_EP ddr <size> <iters>               # DMA_TEST_OFFSET, DMA_TEST_DDR
+sudo ./dma_test $PCIE_EP ddr <size> <iters>               # DMA_TEST_OFFSET, DMA_TEST_DDR, DMA_TEST_PERF=1
 sudo dmesg | grep -i aer                                  # none expected
 ```
 
