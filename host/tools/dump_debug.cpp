@@ -10,6 +10,7 @@
 //   ./dump_debug <device> [command] [args]
 //   ./dump_debug sim [command] [args]    # Simulation mode
 //=============================================================================
+#include "bar0_regs.h" // generated: regs/gen_regs.py
 #include "pcie_device.h"
 #include <algorithm>
 #include <chrono>
@@ -33,7 +34,7 @@
 //   0x080-0x0BF: last TX TLP (hdr + data)
 //   0x100+: trace entries (124 entries x 64 bytes = 8 QWs each)
 //=============================================================================
-#define PCIE_BASE 0x2000
+#define PCIE_BASE BAR0_PCIE_SNF_BASE
 #define PCIE_STATUS (PCIE_BASE + 0x000)
 #define PCIE_WRITE_PTR (PCIE_BASE + 0x008)
 #define PCIE_ENTRY_COUNT (PCIE_BASE + 0x010)
@@ -43,8 +44,9 @@
 #define PCIE_LAST_RX (PCIE_BASE + 0x040)
 #define PCIE_LAST_TX (PCIE_BASE + 0x080)
 #define PCIE_TRACE (PCIE_BASE + 0x100)
-#define PCIE_DEPTH 124     // 0x100 + 124 x 64 B fills the 8 KB window
-#define PCIE_ENTRY_SIZE 64 // bytes per entry (8 QWs)
+#define PCIE_DEPTH                                                             \
+  (BAR0_PCIE_SNF_TRACE_QWS / 8) // 0x100 + 124 x 64 B fills the 8 KB window
+#define PCIE_ENTRY_SIZE 64      // bytes per entry (8 QWs)
 
 //=============================================================================
 // AXI Slave Sniffer Memory Map (0x4000 base)
@@ -57,7 +59,7 @@
 //   0x030: lost events (not stored while running and not full)
 //   0x040+: trace entries (128 entries x 32 bytes = 4 QWs each)
 //=============================================================================
-#define AXI_SLV_BASE 0x4000
+#define AXI_SLV_BASE BAR0_AXI_SNF_SLV_BASE
 #define AXI_SLV_STATUS (AXI_SLV_BASE + 0x000)
 #define AXI_SLV_WRITE_PTR (AXI_SLV_BASE + 0x008)
 #define AXI_SLV_ENTRY_COUNT (AXI_SLV_BASE + 0x010)
@@ -65,13 +67,13 @@
 #define AXI_SLV_AR_COUNT (AXI_SLV_BASE + 0x020)
 #define AXI_SLV_TIMESTAMP (AXI_SLV_BASE + 0x028)
 #define AXI_SLV_TRACE (AXI_SLV_BASE + 0x040)
-#define AXI_SLV_DEPTH 128
+#define AXI_SLV_DEPTH (BAR0_AXI_SNF_SLV_TRACE_QWS / 4)
 #define AXI_SLV_ENTRY_SIZE 32 // bytes per entry (4 QWs)
 
 //=============================================================================
 // AXI Master Sniffer Memory Map (0x6000 base)
 //=============================================================================
-#define AXI_MST_BASE 0x6000
+#define AXI_MST_BASE BAR0_AXI_SNF_MST_BASE
 #define AXI_MST_STATUS (AXI_MST_BASE + 0x000)
 #define AXI_MST_WRITE_PTR (AXI_MST_BASE + 0x008)
 #define AXI_MST_ENTRY_COUNT (AXI_MST_BASE + 0x010)
@@ -79,7 +81,9 @@
 #define AXI_MST_AR_COUNT (AXI_MST_BASE + 0x020)
 #define AXI_MST_TIMESTAMP (AXI_MST_BASE + 0x028)
 #define AXI_MST_TRACE (AXI_MST_BASE + 0x040)
-#define AXI_MST_DEPTH 256
+#define AXI_MST_DEPTH                                                          \
+  (BAR0_AXI_SNF_MST_TRACE_QWS /                                                \
+   4) // 254: entries 254-255 lie past the 8 KB window (docs 8.6.1)
 #define AXI_MST_ENTRY_SIZE 32
 
 // Control bits (same for all sniffers)
@@ -834,8 +838,8 @@ void dump_merged_trace(pcie::Bar &bar, int count) {
 // Read-only view: on hardware the table is owned by the kernel (vfio-pci
 // programs it when a tool enables MSI-X), so this never writes it.
 //=============================================================================
-#define MSIX_TABLE 0x8000
-#define MSIX_PBA 0x8800
+#define MSIX_TABLE BAR0_MSIX_BASE
+#define MSIX_PBA BAR0_MSIX_PBA
 #define MSIX_NUM_VEC 4
 
 void msix_dump(pcie::Bar &bar) {
@@ -855,7 +859,7 @@ void msix_dump(pcie::Bar &bar) {
 //=============================================================================
 // DDR4 bring-up test (BAR0 0x9000, rtl/ddr_test.sv, docs/4-ddr4/spec.md)
 //=============================================================================
-static const uint32_t DDR_BASE = 0x9000;
+static const uint32_t DDR_BASE = BAR0_DDR_BASE;
 static const uint32_t DDR_STATUS = DDR_BASE + 0x000, DDR_CMD = DDR_BASE + 0x008,
                       DDR_ADDR = DDR_BASE + 0x010, DDR_COUNT = DDR_BASE + 0x018,
                       DDR_START = DDR_BASE + 0x020, DDR_SEED = DDR_BASE + 0x028,

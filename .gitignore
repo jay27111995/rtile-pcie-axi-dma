@@ -43,3 +43,6 @@ __pycache__/
 # Local machine details for agents (not shared)
 AGENTS.local.md
 CLAUDE.local.md
+
+# Waveform VCDs (docs/wave/gen.sh), regenerated from simulation
+docs/wave/vcd/

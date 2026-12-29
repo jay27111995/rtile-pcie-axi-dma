@@ -13,6 +13,17 @@
 Vtop *dut;
 VerilatedVcdC *trace = nullptr;
 int cycle = 0;
+// VCD: TB_VCD=1 dumps the whole run, TB_VCD_TEST=<n> only test n (the
+// waveforms in docs/wave come from such dumps). Time unit 0.05 ns: the
+// tb advances in 0.5 ns steps (tstep), the AFI edges and both core edges
+// are dumped.
+static uint64_t tstep = 0;
+static int vcd_test = -1;
+static bool vcd_on = true;
+static void mark_test(int n) {
+  if (vcd_test >= 0)
+    vcd_on = n == vcd_test;
+}
 rtile::MemMap host_mem; // QW-addressed host memory
 
 // DDR4 channel behind ddr_test (AFI PHY + device model). afi_clk runs at
@@ -21,6 +32,7 @@ ddr4::Model ddr_m;
 static uint64_t afi_ph = 0;
 static void afi_steps(int n) {
   for (int i = 0; i < n; i++) {
+    tstep++;
     if (++afi_ph % 3 != 0)
       continue;
     dut->afi_clk = !dut->afi_clk;
@@ -30,6 +42,8 @@ static void afi_steps(int n) {
       dut->ddr_local_cal_success = dut->afi_cal_success;
       dut->eval();
     }
+    if (trace && vcd_on)
+      trace->dump(tstep * 10);
   }
 }
 
@@ -286,13 +300,13 @@ void tick() {
   dut->clk = 0;
   dut->eval();
   tx_accept();
-  if (trace)
-    trace->dump(cycle * 10);
+  if (trace && vcd_on)
+    trace->dump(tstep * 10 + 1);
   afi_steps(2);
   dut->clk = 1;
   dut->eval();
-  if (trace)
-    trace->dump(cycle * 10 + 5);
+  if (trace && vcd_on)
+    trace->dump(tstep * 10 + 2);
   cycle++;
 
   host_read_step();
@@ -549,9 +563,13 @@ int main(int argc, char **argv) {
   Verilated::commandArgs(argc, argv);
   dut = new Vtop;
   // Waveform only on request: the full run is millions of cycles
-  // (TB_VCD=1 ./run.sh writes pcie_axi_tb.vcd)
+  // (TB_VCD=1 ./run.sh writes pcie_axi_tb.vcd; TB_VCD_TEST=<n> only test n)
   Verilated::traceEverOn(true);
-  if (getenv("TB_VCD")) {
+  if (const char *e = getenv("TB_VCD_TEST")) {
+    vcd_test = atoi(e);
+    vcd_on = false;
+  }
+  if (getenv("TB_VCD") || vcd_test >= 0) {
     trace = new VerilatedVcdC;
     dut->trace(trace, 99);
     trace->open("pcie_axi_tb.vcd");
@@ -617,6 +635,7 @@ int main(int argc, char **argv) {
   //=========================================================================
 
   // Test 1: RAM write/read (basic PCIe connectivity test)
+  mark_test(1);
   printf("Test 1: RAM write/read\n");
   send_mwr(0x1000, 0xCAFEBABE12345678);
   for (int i = 0; i < 10; i++)
@@ -631,6 +650,7 @@ int main(int argc, char **argv) {
   }
 
   // Test 2: RAM multiple addresses
+  mark_test(2);
   printf("Test 2: RAM multiple addresses\n");
   send_mwr(0x1008, 0x1111222233334444);
   for (int i = 0; i < 10; i++)
@@ -645,6 +665,7 @@ int main(int argc, char **argv) {
   }
 
   // Test 3: Debug registers (sniffer at 0x2xxx)
+  mark_test(3);
   printf("Test 3: Debug register read (sniffer)\n");
   // Test multiple addresses to verify address decode
   struct {
@@ -677,6 +698,7 @@ int main(int argc, char **argv) {
 
   // Test 4: DMA C2H (RAM -> Host)
   // New register map: 0x10=host_addr(64-bit), 0x18=local_addr, 0x20=length
+  mark_test(4);
   printf("Test 4: DMA C2H (RAM -> Host)\n");
   send_mwr(0x1100, 0xAAAABBBBCCCCDDDD); // Put data in RAM at 0x1100
   for (int i = 0; i < 10; i++)
@@ -702,6 +724,7 @@ int main(int argc, char **argv) {
   }
 
   // Test 5: DMA H2C (Host -> RAM)
+  mark_test(5);
   printf("Test 5: DMA H2C (Host -> RAM)\n");
   host_mem[0x90000000] = 0xDEADBEEF12345678;
   send_mwr(0x0010, 0x90000000); // host_addr (full 64-bit, single write)
@@ -726,6 +749,7 @@ int main(int argc, char **argv) {
   }
 
   // Test 6: Multi-DW BAR read (4 DW = 16 bytes = 2 AXI beats)
+  mark_test(6);
   printf("Test 6: Multi-DW BAR read (4 DW)\n");
   // Write pattern to RAM at consecutive addresses
   send_mwr(0x1400, 0xAAAABBBBCCCCDDDD);
@@ -753,6 +777,7 @@ int main(int argc, char **argv) {
   }
 
   // Test 7: Multi-CplD test (64 bytes = 16 DW = 2 CplDs)
+  mark_test(7);
   printf("Test 7: Multi-CplD BAR read (64 bytes)\n");
   // Write 64 bytes of test pattern to RAM at 0x1500
   send_mwr(0x1500, 0x0001000200030004); // QW0
@@ -809,6 +834,7 @@ int main(int argc, char **argv) {
   }
 
   // Test 8: 256-byte read (64 DW = 4 CplDs of 16 DW, split at the 64 B RCB)
+  mark_test(8);
   printf("Test 8: Large multi-CplD BAR read (256 bytes)\n");
   // Write pattern: address offset as data at each 8-byte location
   for (int i = 0; i < 32; i++) {
@@ -849,6 +875,7 @@ int main(int argc, char **argv) {
 
   // Test 9: Odd-length read (10 DW = 40 bytes) inside one 64 B block -> one
   // 10 DW CplD
+  mark_test(9);
   printf("Test 9: Odd-length BAR read (10 DW = 40 bytes)\n");
   // Reuse data from 0x1600 area
   send_mrd(0x1600, 0x70, 10); // 10 DW = 40 bytes
@@ -873,6 +900,7 @@ int main(int argc, char **argv) {
   // Test 10: MSI-X interrupt on C2H DMA completion
   // Vector 0 is programmed like Linux does (32-bit writes), then a C2H DMA
   // with irq_en must produce one spec-correct MSI-X MWr AFTER all data MWrs.
+  mark_test(10);
   printf("Test 10: DMA with MSI-X interrupt\n");
   {
     bool ok = true;
@@ -941,6 +969,7 @@ int main(int argc, char **argv) {
   // New interface: control/status both at 0x2000
   // Write [0]=start, [1]=stop, [2]=clear
   // Read  [0]=running, [1]=full
+  mark_test(11);
   printf("Test 11: PCIe Sniffer control\n");
   send_mwr(0x2000, 0x4); // Clear
   for (int i = 0; i < 10; i++)
@@ -991,6 +1020,7 @@ int main(int argc, char **argv) {
     tick();
 
   // Test 12: AXI Slave Sniffer (watches BAR access)
+  mark_test(12);
   printf("Test 12: AXI Slave Sniffer\n");
   // Clear and start AXI slave sniffer at 0x4000
   send_mwr(0x4000, 0x4); // Clear
@@ -1066,6 +1096,7 @@ int main(int argc, char **argv) {
 
 test13:
   // Test 13: AXI Master Sniffer (watches DMA to host)
+  mark_test(13);
   printf("Test 13: AXI Master Sniffer\n");
   // Clear and start AXI master sniffer at 0x6000
   send_mwr(0x6000, 0x4); // Clear
@@ -1203,6 +1234,7 @@ test13:
   // Test 14: 32-bit BAR access (CPU writel/readl)
   // 1-DW requests must hit the right DW of the 64-bit word, and the CplD for
   // a 1-DW read must have Length=1, Byte Count=4, Lower Address = offset.
+  mark_test(14);
   printf("Test 14: 32-bit BAR access (1-DW MWr/MRd)\n");
   {
     bool ok = true;
@@ -1232,6 +1264,7 @@ test13:
   }
 
   // Test 15: Completion header fields for multi-CplD and odd-length reads
+  mark_test(15);
   printf("Test 15: CplD Length/Byte Count/Lower Address\n");
   {
     bool ok = true;
@@ -1261,6 +1294,7 @@ test13:
   }
 
   // Test 16: Masked vector -> pending bit; unmask -> message, pending clear
+  mark_test(16);
   printf("Test 16: MSI-X mask and Pending Bit Array\n");
   {
     bool ok = true;
@@ -1292,6 +1326,7 @@ test13:
   }
 
   // Test 17: irq_en=0 -> no message; 64-bit message address -> 4DW header
+  mark_test(17);
   printf("Test 17: irq_en gating and 64-bit MSI-X address\n");
   {
     bool ok = true;
@@ -1328,6 +1363,7 @@ test13:
   // Test 18: Address decode - 0x8000 no longer aliases DMA, unmapped reads 0
   //          (0x9000 is the DDR test block, 0xA000 the PCIe status page,
   //          0xB000 up unmapped)
+  mark_test(18);
   printf("Test 18: Address decode (MSI-X region, unmapped space)\n");
   {
     bool ok = true;
@@ -1370,6 +1406,7 @@ test13:
 
   // Test 19: C2H with completion write-back
   // Record {seq, dir=1, done=1} lands at wb_addr after every data MWr.
+  mark_test(19);
   printf("Test 19: C2H completion write-back\n");
   {
     bool ok = true;
@@ -1427,6 +1464,7 @@ test13:
   }
 
   // Test 20: H2C with write-back and MSI-X: data -> record -> interrupt
+  mark_test(20);
   printf("Test 20: H2C write-back + MSI-X ordering\n");
   {
     bool ok = true;
@@ -1466,6 +1504,7 @@ test13:
   }
 
   // Test 21: wb_en=0 -> no record write (n-1 behaviour), seq still counts
+  mark_test(21);
   printf("Test 21: write-back disabled\n");
   {
     bool ok = true;
@@ -1639,6 +1678,7 @@ test13:
     // Test 22/23: byte-exact lengths, aligned and unaligned (same offset)
     for (int dir = 0; dir < 2; dir++) {
       bool c2h = dir == 1;
+      mark_test(22 + dir);
       printf("Test %d: %s byte-exact lengths and offsets\n", 22 + dir,
              c2h ? "C2H" : "H2C");
       bool ok = true;
@@ -1683,6 +1723,7 @@ test13:
     }
 
     // Test 24: transfers crossing a 4 KB host boundary are split there
+    mark_test(24);
     printf("Test 24: 4 KB boundary split\n");
     {
       bool ok = true;
@@ -1718,6 +1759,7 @@ test13:
     }
 
     // Test 25: different byte offsets -> refused, error + done, no TLPs
+    mark_test(25);
     printf("Test 25: misaligned offsets refused\n");
     {
       bool ok = true;
@@ -1749,6 +1791,7 @@ test13:
     }
 
     // Test 26: host completion splitting variants (RCB multiples, whole)
+    mark_test(26);
     printf("Test 26: H2C with random and whole-request completions\n");
     {
       bool ok = true;
@@ -1790,6 +1833,7 @@ test13:
     }
 
     // Test 27: align64 - first TLP ends on a 64 B boundary
+    mark_test(27);
     printf("Test 27: align64 chunking\n");
     {
       bool ok = true;
@@ -1819,6 +1863,7 @@ test13:
     }
 
     // Test 28: 512 B TLPs (multi-beat TX) and burst_len
+    mark_test(28);
     printf("Test 28: 512 B TLPs and burst_len\n");
     {
       bool ok = true;
@@ -1891,6 +1936,7 @@ test13:
     }
 
     // Test 29: TX backpressure inside multi-beat TLPs
+    mark_test(29);
     printf("Test 29: TX backpressure (tx_st_ready low 40%% of cycles)\n");
     {
       bool ok = true;
@@ -1914,6 +1960,7 @@ test13:
     }
 
     // Test 30: finite TX credits (re-init), status register 0xA000
+    mark_test(30);
     printf("Test 30: finite TX credits\n");
     {
       bool ok = true;
@@ -1977,6 +2024,7 @@ test13:
     // Test 31: host and local in different lanes of a wide AXI beat (the
     // DMA datapath width DMA_DATA_W: with 512 bits a beat is 8 QWs), and a
     // write-back record in every lane
+    mark_test(31);
     printf("Test 31: host / local lane combinations, write-back lanes\n");
     {
       bool ok = true;
@@ -2033,6 +2081,7 @@ test13:
     // Test 32: DMA to / from the DDR4 window (local address bit 33,
     // ddr_test DMA port, tb/ddr4_model.h): byte-exact both ways with 16
     // guard bytes, sizes 1 B - 64 KB, host and local lanes differ
+    mark_test(32);
     printf("Test 32: DMA to / from DDR4 (local 0x2_0000_0000)\n");
     {
       const uint64_t DDR = 0x200000000ULL;
@@ -2127,6 +2176,7 @@ test13:
     // Test 33: host reads in flight. With host latency and reordered
     // completions, an H2C keeps min(MAX_RD, reads of the transfer) reads
     // in flight and still lands byte-exact (CAPS at 0xA010 = MAX_RD)
+    mark_test(33);
     printf("Test 33: H2C with reads in flight, reordered completions\n");
     {
       bool ok = true;
@@ -2178,6 +2228,131 @@ test13:
       if (ok) {
         printf("  [OK] PASS (MAX_RD %lu, %lu CplDs out of request order)\n",
                (unsigned long)caps, (unsigned long)(reads_out_of_order - ooo0));
+        pass++;
+      } else {
+        printf("  [X] FAIL\n");
+        fail++;
+      }
+    }
+
+    // Test 34: streaming rate. 4 KB H2C into the local RAM with immediate
+    // host completions, timed in cycles from the start write to the MSI-X
+    // message. The RX path takes 32 B per cycle, the local side DW / 8 B:
+    // the transfer may take the slower of the two plus a fixed cost. Up to
+    // v7 every chunk waited for its R beats, then its W beats, then B
+    // (about 26 cycles per 512 B at 512 bits), which this bound rejects.
+    // C2H is timed too (printed).
+    mark_test(34);
+    printf("Test 34: H2C streaming rate (4 KB, local RAM)\n");
+    {
+      bool ok = true;
+      const char *ew = getenv("DMA_W");
+      int dw = ew ? atoi(ew) : 512;
+      // immediate, in-order completions (the rate, not the host latency)
+      int lat0 = cpl_lat, jit0 = cpl_jit, ro0 = cpl_reorder;
+      cpl_lat = cpl_jit = cpl_reorder = 0;
+      uint64_t caps = bar_read(0xA010);
+      const uint64_t H = 0x1D0000000ULL;
+      for (int q = 0; q < 512; q++)
+        host_mem[H + 8 * q] = 0x3434000000000000ULL | ((uint64_t)q << 8) | q;
+      msix_program(0, 0xFEE05000, 0x34, false);
+      int cyc[2] = {0, 0};
+      for (int dir = 0; dir < 2; dir++) {
+        size_t log0 = mwr_log.size();
+        dma_start(dir ? H + 0x10000 : H, 0x1000, 4096, dir ? 0x7 : 0x5);
+        int c0 = cycle;
+        int m = -1;
+        for (int i = 0; i < 20000 && m < 0; i++) {
+          tick();
+          m = find_msi(log0);
+        }
+        ok &= m >= 0 && mwr_log[m].dw0 == 0x34;
+        cyc[dir] = m >= 0 ? mwr_log[m].cycle - c0 : -1;
+        for (int i = 0; i < 50; i++)
+          tick();
+      }
+      for (int q = 0; q < 512; q += 37)
+        ok &= bar_read(0x1000 + 8 * q) ==
+              (0x3434000000000000ULL | ((uint64_t)q << 8) | q);
+      for (int q = 0; q < 512; q += 41)
+        ok &= host_mem[H + 0x10000 + 8 * q] ==
+              (0x3434000000000000ULL | ((uint64_t)q << 8) | q);
+      int ideal = std::max(4096 / 32, 4096 / (dw / 8));
+      int bound = ideal + ideal / 4 + 40;
+      // the bound needs reads in flight; with fewer than 8 the H2C rate is
+      // the read round trip (reported only)
+      bool rated = caps >= 8;
+      ok &= cyc[0] > 0 && (!rated || cyc[0] <= bound);
+      cpl_lat = lat0;
+      cpl_jit = jit0;
+      cpl_reorder = ro0;
+      printf("    DMA_W %d, MAX_RD %lu: H2C %d cycles (bound %d%s, RX path "
+             "%d), C2H %d cycles\n",
+             dw, (unsigned long)caps, cyc[0], bound,
+             rated ? "" : " not applied", 4096 / 32, cyc[1]);
+      if (ok) {
+        printf("  [OK] PASS\n");
+        pass++;
+      } else {
+        printf("  [X] FAIL\n");
+        fail++;
+      }
+    }
+
+    // Test 35: C2H rate from DDR4. 64 KB from the DDR4 window to the host,
+    // byte-exact, timed in cycles from the start write to the MSI-X
+    // message (printed with the cycles per 512 B chunk). Up to v7 each
+    // chunk was read, then written, then its B awaited.
+    mark_test(35);
+    printf("Test 35: C2H rate from DDR4 (64 KB)\n");
+    {
+      bool ok = true;
+      const uint64_t DDR = 0x200000000ULL;
+      const uint64_t H = 0x1E0000000ULL, L = 0x100000;
+      const uint32_t len = 65536;
+      pat_seed++;
+      for (uint64_t a = L; a < L + len; a++)
+        ddr_m.put(a, pat(H + (a - L)));
+      for (uint64_t a = H - 16; a < H + len + 16; a++)
+        host_put(a, 0xEE);
+      msix_program(0, 0xFEE05000, 0x35, false);
+      size_t log0 = mwr_log.size();
+      dma_start(H, DDR + L, len, 0x7);
+      int c0 = cycle;
+      int m = -1;
+      for (int i = 0; i < 400000 && m < 0; i++) {
+        tick();
+        m = find_msi(log0);
+      }
+      ok &= m >= 0 && mwr_log[m].dw0 == 0x35;
+      int cyc = m >= 0 ? mwr_log[m].cycle - c0 : -1;
+      for (int i = 0; i < 50; i++)
+        tick();
+      for (uint64_t a = H - 16; ok && a < H + len + 16; a++) {
+        uint8_t exp = (a >= H && a < H + len) ? pat(a) : 0xEE;
+        if (host_get(a) != exp) {
+          printf("    host byte 0x%lx = 0x%02x, expected 0x%02x\n",
+                 (unsigned long)a, host_get(a), exp);
+          ok = false;
+        }
+      }
+      ok &= check_tlps("C2H rate");
+      // DDR4: one 64 B line per afi cycle (1.5 core cycles); the DMA side
+      // DW / 8 B per cycle plus about 6 cycles per 512 B MWr (the bridge
+      // takes the next AW once the previous write is in its buffer). Up to
+      // v7 (66.7 cycles per 512 B at 512 bits) and with reads ahead but one
+      // pending DDR4 burst (22) this fails.
+      const char *ew = getenv("DMA_W");
+      int dw = ew ? atoi(ew) : 512;
+      int ideal = std::max((int)len / 64 * 3 / 2,
+                           (int)len / 512 * (512 / (dw / 8) + 6));
+      int bound = ideal + ideal / 4 + 300;
+      ok &= cyc > 0 && cyc <= bound;
+      printf("    DMA_W %d: C2H 64 KB from DDR4 %d cycles, %.1f per 512 B "
+             "(bound %d)\n",
+             dw, cyc, cyc / 128.0, bound);
+      if (ok) {
+        printf("  [OK] PASS\n");
         pass++;
       } else {
         printf("  [X] FAIL\n");

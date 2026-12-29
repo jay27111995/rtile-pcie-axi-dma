@@ -1,0 +1,42 @@
+{
+ "signal": [
+  {
+   "name": "clk",
+   "wave": "p..........................."
+  },
+  {
+   "name": "command (slot 0) bg.ba",
+   "wave": "z.....=z....................",
+   "data": [
+    "RD 0.0"
+   ]
+  },
+  {
+   "name": "afi_rdata_en_full (slots)",
+   "wave": "=.....==....................",
+   "data": [
+    "0",
+    "f",
+    "0"
+   ]
+  },
+  {
+   "name": "afi_rdata_valid (slots)",
+   "wave": "=.............==............",
+   "data": [
+    "0",
+    "f",
+    "0"
+   ]
+  }
+ ],
+ "config": {
+  "hscale": 2
+ },
+ "head": {
+  "text": "DDR4 AFI: reads (tb_rtile test 32, C2H from DDR4, DDR4 model), afi_clk 333 MHz"
+ },
+ "foot": {
+  "text": "4.3.3: afi_rdata_en_full for each read burst; afi_rdata_valid comes back from the PHY (no afi_rlat in PHY-only mode); reads stay in order"
+ }
+}

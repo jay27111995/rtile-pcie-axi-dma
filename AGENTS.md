@@ -43,19 +43,20 @@ R-Tile dev kit (DK-DEV-AGI027-RA, part `AGIB027R29A1E1VB`). Start with
 
 ```bash
 cd tb
-./run.sh                                   # integration, 33 tests (35 checks), DMA_W=512, DMA_RD=1
+./run.sh                                   # integration, 35 tests (37 checks), DMA_W=512, DMA_RD=1
 for w in 64 128 256 1024; do DMA_W=$w ./run.sh; done
 for rd in 8 32; do DMA_RD=$rd ./run.sh; DMA_RD=$rd TB_CPL_LAT=400 TB_CPL_JIT=200 TB_CPL_REORDER=1 ./obj_dir/tb_rtile; done
 ./run_ddr.sh                               # ddr_test + ddr_axi + ddr4_ctrl, 37 checks
 ./run_ctrl.sh                              # ddr4_ctrl random traffic, afi_wlat 1/2/3
 ./run_tests.sh                             # regression + benchmarks
 verilator --lint-only -Wall --unroll-count 256 --top-module top -GDMA_DATA_W=512 \
-    -I../rtl ../rtl/rtile_pkg.sv $(ls ../rtl/*.sv | grep -v rtile_pkg)
+    -I../rtl ../rtl/rtile_pkg.sv ../rtl/bar0_regs_pkg.sv $(ls ../rtl/*.sv | grep -v _pkg)
 ```
 
 A new RTL file goes into `tb/run.sh`, `tb/run_tests.sh`,
 `tb/build_sim_server.sh`, the unit test scripts that need it and
-`fpga/bridge_hw.tcl`.
+`fpga/bridge_hw.tcl`. Packages (`rtile_pkg.sv`, `bar0_regs_pkg.sv`) come
+first in every list.
 
 Timing checks that guard the DDR4 model (`tb/ddr4_model.h`) must stay
 mutation-tested: setting a controller timing parameter too short has to
@@ -130,4 +131,14 @@ sudo dmesg | grep -i aer                                  # none expected
   test counts in `README.md` when tests change.
 - Charts: `docs/perf/throughput.csv` -> `docs/perf/plot.py` -> SVG (needs
   matplotlib). Update the CSV with the tables in chapter 9 and regenerate.
+- Waveforms: `docs/wave/*.cfg.json` -> `docs/wave/gen.sh` (simulation,
+  needs Verilator) -> `docs/wave/render.sh` (WaveDrom CLI) -> SVG. Taken
+  from `tb_rtile` VCDs, not drawn; regenerate after an RTL change to the
+  blocks they show (docs 6.9).
+- Registers: `regs/bar0.rdl` (SystemRDL) is the source of the BAR0 map.
+  After a change run `python3 regs/gen_regs.py` (needs
+  `systemrdl-compiler`): it rewrites `host/lib/bar0_regs.h`,
+  `rtl/bar0_regs_pkg.sv` and the tables between `<!-- regs:... -->`
+  markers in the docs; `--check` must pass before done. Never edit the
+  generated files or tables by hand.
 - Diagrams: Mermaid only, no ASCII art (directory trees are fine).

@@ -1,0 +1,30 @@
+{
+ "vcd": "vcd/t33.vcd",
+ "clock": "TOP.clk",
+ "trigger": {"signal": "TOP.top.u_bridge.m_axi_rvalid", "value": 1, "nth": 1},
+ "pre": 18,
+ "cycles": 36,
+ "title": "Bridge: CplD beats to AXI R beats (tb_rtile test 33, DMA_RD=8, 512-bit, reordered CplDs)",
+ "note": "MAS 2.2.4: R registers the beat, A selects the slot by tag, C writes the buffer; R beats leave the head slot in order at the CplD pace (two 32 B CplD beats per 64 B R beat). rlast counts only with rvalid",
+ "signals": [
+  "RX from rx_seg_fifo",
+  {"label": "rx_st_hvalid", "sig": "TOP.top.u_bridge.rx_st_hvalid"},
+  {"label": "rx_st_dvalid", "sig": "TOP.top.u_bridge.rx_st_dvalid"},
+  {"label": "rx_st_ready", "sig": "TOP.top.u_bridge.rx_st_ready"},
+  "CplD pipeline",
+  {"label": "cr_hdr (R)", "sig": "TOP.top.u_bridge.cr_hdr"},
+  {"label": "cr_dat (R)", "sig": "TOP.top.u_bridge.cr_dat"},
+  {"label": "cr_tag", "sig": "TOP.top.u_bridge.cr_tag", "fmt": "dec"},
+  {"label": "cpla_valid (A)", "sig": "TOP.top.u_bridge.cpla_valid"},
+  {"label": "cpla_slot", "sig": "TOP.top.u_bridge.cpla_slot", "fmt": "dec"},
+  {"label": "cpla_q (entry)", "sig": "TOP.top.u_bridge.cpla_q", "fmt": "dec"},
+  {"label": "cplw_valid (C)", "sig": "TOP.top.u_bridge.cplw_valid"},
+  "R side",
+  {"label": "head slot", "sig": "TOP.top.u_bridge.ret_ptr", "fmt": "dec"},
+  {"label": "rk (beat)", "sig": "TOP.top.u_bridge.rk", "fmt": "dec"},
+  {"label": "r_fetch", "sig": "TOP.top.u_bridge.r_fetch"},
+  {"label": "m_axi_rvalid", "sig": "TOP.top.u_bridge.m_axi_rvalid"},
+  {"label": "m_axi_rready", "sig": "TOP.top.u_bridge.m_axi_rready"},
+  {"label": "m_axi_rlast", "sig": "TOP.top.u_bridge.m_axi_rlast"}
+ ]
+}

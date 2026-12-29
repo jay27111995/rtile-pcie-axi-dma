@@ -45,6 +45,7 @@ set_fileset_property QUARTUS_SYNTH ENABLE_RELATIVE_INCLUDE_PATHS false
 set_fileset_property QUARTUS_SYNTH ENABLE_FILE_OVERWRITE_MODE true
 add_fileset_file axi_bridge_hw.sv SYSTEM_VERILOG PATH axi_bridge_hw.sv TOP_LEVEL_FILE
 add_fileset_file rtile_pkg.sv SYSTEM_VERILOG PATH rtile_pkg.sv
+add_fileset_file bar0_regs_pkg.sv SYSTEM_VERILOG PATH bar0_regs_pkg.sv
 add_fileset_file rtile_crdt.sv SYSTEM_VERILOG PATH rtile_crdt.sv
 add_fileset_file pcie_axi_bridge.sv SYSTEM_VERILOG PATH pcie_axi_bridge.sv
 add_fileset_file pcie_sniffer.sv SYSTEM_VERILOG PATH pcie_sniffer.sv

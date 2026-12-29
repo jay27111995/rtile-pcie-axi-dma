@@ -1,0 +1,29 @@
+{
+ "vcd": "vcd/t33.vcd",
+ "clock": "TOP.clk",
+ "trigger": {"signal": "TOP.top.u_dma.u_h2c.m_local_wlast", "value": 1, "nth": 2},
+ "pre": 22,
+ "cycles": 44,
+ "title": "DMA H2C: streaming (tb_rtile test 33, DMA_RD=8, 512-bit, local RAM, v8)",
+ "note": "MAS 3.2.4: the planner sends each chunk's AW at once; the streamer turns every R beat into a W beat; B is counted, the next chunk does not wait for it",
+ "signals": [
+  "Read issuer",
+  {"label": "inflight", "sig": "TOP.top.u_dma.u_h2c.inflight", "fmt": "dec"},
+  {"label": "m_host_arvalid", "sig": "TOP.top.u_dma.u_h2c.m_host_arvalid"},
+  "Planner",
+  {"label": "pstate", "sig": "TOP.top.u_dma.u_h2c.pstate", "fmt": "enum",
+   "enum": ["IDLE", "POP", "PLAN", "AW", "END"]},
+  {"label": "m_local_awvalid", "sig": "TOP.top.u_dma.u_h2c.m_local_awvalid"},
+  {"label": "m_local_awready", "sig": "TOP.top.u_dma.u_h2c.m_local_awready"},
+  "Streamer",
+  {"label": "s_act", "sig": "TOP.top.u_dma.u_h2c.s_act"},
+  {"label": "rcnt (R beat)", "sig": "TOP.top.u_dma.u_h2c.rcnt", "fmt": "dec"},
+  {"label": "m_host_rvalid", "sig": "TOP.top.u_dma.u_h2c.m_host_rvalid"},
+  {"label": "m_host_rready", "sig": "TOP.top.u_dma.u_h2c.m_host_rready"},
+  {"label": "wq_cnt", "sig": "TOP.top.u_dma.u_h2c.wq_cnt", "fmt": "dec"},
+  {"label": "m_local_wvalid", "sig": "TOP.top.u_dma.u_h2c.m_local_wvalid"},
+  {"label": "m_local_wready", "sig": "TOP.top.u_dma.u_h2c.m_local_wready"},
+  {"label": "m_local_wlast", "sig": "TOP.top.u_dma.u_h2c.m_local_wlast"},
+  {"label": "m_local_bvalid", "sig": "TOP.top.u_dma.u_h2c.m_local_bvalid"}
+ ]
+}

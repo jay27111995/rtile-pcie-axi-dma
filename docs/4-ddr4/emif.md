@@ -84,6 +84,21 @@ DDR4 commands (ACT_n, A16 RAS_n, A15 CAS_n, A14 WE_n): ACT = ACT_n 0;
 MRS 000, REF 001, PRE 010 (A10 = all banks), WR 100, RD 101, ZQC 110,
 NOP/DES 111 (or CS_n = 1).
 
+Our controller on these rules, from simulation (`tb_rtile` test 32 with
+the DDR4 model, [6.9](../6-verification.md#69-interface-waveforms); the
+command row decodes slot 0, `bg.ba`): a write opens the row (ACT), WR
+follows tRCD later, the data `afi_wlat` cycles after WR with
+`afi_dqs_burst` one cycle ahead (slot 3 first, the preamble); a read
+raises `afi_rdata_en_full` with the RD, the PHY returns
+`afi_rdata_valid` some cycles later (no `afi_rlat` in PHY-only mode).
+
+![DDR4 AFI: writes](../wave/ddr4_afi_write.svg)
+
+![DDR4 AFI: reads](../wave/ddr4_afi_read.svg)
+
+The model's `afi_wlat` (3) and read delay are simulation values;
+calibration sets `afi_wlat` on the board (`dump_debug ddr status`: 2).
+
 ## 4.3.4 IP settings
 
 - **Hard PHY Only** (`PHY_DDR4_CONFIG_ENUM = CONFIG_PHY_ONLY`) with the

@@ -1,0 +1,45 @@
+{
+ "vcd": "vcd/t32.vcd",
+ "clock": "TOP.afi_clk",
+ "trigger": {
+  "signal": "TOP.top.u_ddr_test.afi_wdata_valid",
+  "value": 15,
+  "nth": 1
+ },
+ "pre": 10,
+ "cycles": 22,
+ "title": "DDR4 AFI: writes (tb_rtile test 32, H2C to DDR4, DDR4 model), afi_clk 333 MHz",
+ "note": "4.3.3: command in slot 0; write data afi_wlat afi_clk cycles after WR, afi_dqs_burst one cycle earlier; one BL8 burst per afi_clk",
+ "signals": [
+  {
+   "label": "command (slot 0) bg.ba",
+   "vars": {
+    "cs": "TOP.top.u_ddr_test.afi_cs_n",
+    "act": "TOP.top.u_ddr_test.afi_act_n",
+    "a": "TOP.top.u_ddr_test.afi_addr",
+    "ba": "TOP.top.u_ddr_test.afi_ba",
+    "bg": "TOP.top.u_ddr_test.afi_bg"
+   },
+   "expr": "'-' if cs is None or cs & 1 else (('ACT' if not act & 1 else {5: 'RD', 4: 'WR', 2: 'PRE', 1: 'REF', 7: 'NOP'}.get((a >> 14) & 7, '?')) + ' ' + str(bg & 3) + '.' + str(ba & 3))",
+   "blank": [
+    "-"
+   ]
+  },
+  {
+   "label": "afi_wlat",
+   "sig": "TOP.top.u_ddr_test.afi_wlat",
+   "fmt": "dec"
+  },
+  {
+   "label": "afi_dqs_burst (slots)",
+   "sig": "TOP.top.u_ddr_test.afi_dqs_burst",
+   "fmt": "hex"
+  },
+  {
+   "label": "afi_wdata_valid (slots)",
+   "sig": "TOP.top.u_ddr_test.afi_wdata_valid",
+   "fmt": "hex"
+  }
+ ],
+ "hscale": 2
+}

@@ -9,6 +9,7 @@ verilator --cc --exe --build --trace --top-module top -GDMA_DATA_W=${DMA_W:-512}
     -Wno-fatal -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-CASEINCOMPLETE -Wno-WIDTHEXPAND -Wno-UNOPTFLAT \
     -I../rtl \
     ../rtl/rtile_pkg.sv \
+    ../rtl/bar0_regs_pkg.sv \
     ../rtl/rtile_crdt.sv \
     ../rtl/axi_ram.sv \
     ../rtl/dma_engine.sv \

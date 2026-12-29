@@ -6,12 +6,14 @@ Intel Agilex 7 R-Tile (PCIe Gen5 x16).
 ## Features
 
 - **PCIe Gen5 x16** via Intel R-Tile hard IP
-- **Bidirectional DMA** between host memory and FPGA local RAM, byte-exact
-  lengths (1 B - 4 KB) in variable-length TLPs of up to 512 B, with R-Tile
-  TX credit checks
+- **Bidirectional DMA** between host memory and FPGA local memory (4 KB
+  on-chip RAM or 8 GB DDR4), byte-exact lengths (1 B - 4 GB - 1) in
+  variable-length TLPs of up to 512 B, with R-Tile TX credit checks
+- **Host reads in flight** (H2C read-ahead, 1-64, build parameter): with 32,
+  H2C to DDR4 runs at 10.1 GB/s (0.63 GB/s with one); C2H 3.15 GB/s
+- **Own DDR4 controller** (DDR4-2666 x64, 8 GB): 19.1 GB/s on the FPGA
 - **Configurable DMA datapath width** (64-1024 bits, default 512; 512 meets
-  timing at 500 MHz): C2H 4 KB in 1.31 us (3.1 GB/s), 2.39x the 64-bit
-  datapath
+  timing at 500 MHz)
 - **MSI-X interrupt** or **completion write-back** on DMA completion
 - **BAR reads** up to 4KB, completions split at the 64 B RCB
 - **Three debug sniffers** with shared timestamp for trace correlation
@@ -22,7 +24,7 @@ Intel Agilex 7 R-Tile (PCIe Gen5 x16).
 ### Simulation
 
 ```bash
-cd tb && ./run.sh           # Run all 32 integration tests (DMA_W=64..1024, default 512)
+cd tb && ./run.sh           # Run all 33 integration tests (DMA_W=64..1024, default 512; DMA_RD=1..64)
 cd tb && ./run_tests.sh     # Run regression + benchmarks
 ```
 
@@ -91,13 +93,14 @@ AI agents: see [AGENTS.md](AGENTS.md).
 
 | Test Suite | Result |
 |------------|--------|
-| Integration tests | 35/35 checks PASS (33 tests, DMA width 64, 128, 256, 512, 1024; 1-64 reads in flight) |
+| Integration tests | 37/37 checks PASS (35 tests, DMA width 64, 128, 256, 512, 1024; 1-64 reads in flight) |
 | DDR4 test block and DMA port | 37/37 PASS |
 | DDR4 controller (random traffic, afi_wlat 1-3) | 10/10 PASS |
 | DMA burst tests | 13/13 PASS |
 | AXI RAM burst tests | 8/8 PASS |
 | Regression tests | 7/7 PASS |
 | MSI-X table unit tests | 9/9 PASS |
+| RX segment FIFO (incl. drain rate) | 7/7 PASS |
 
 See [9. Performance](docs/9-performance.md) for detailed measurements and benchmarks.
 
@@ -106,15 +109,21 @@ See [9. Performance](docs/9-performance.md) for detailed measurements and benchm
 To bring the docs closer to common industry practice (design work goes
 on in [8.6](docs/8-build-and-bringup.md#86-known-issues)):
 
-- [ ] **Register map as a single source** (SystemRDL or IP-XACT): generate the
-      RTL register blocks, the C header for the host tools and the docs table
-      from one description. Today the map is written by hand in the RTL
-      headers, `host/tools/*.cpp` and the docs.
+- [x] **Register map as a single source** (SystemRDL, `regs/bar0.rdl`):
+      `regs/gen_regs.py` generates the C header for the host tools
+      (`host/lib/bar0_regs.h`), the SystemVerilog package with the block
+      bases and register offsets (`rtl/bar0_regs_pkg.sv`, used by the BAR
+      decode in `top` and the register decode of the DMA engine, the DDR4
+      block and the PCIe status page) and the register tables in the docs;
+      `--check` fails when an output is out of date. The register logic
+      (start pulses, read-to-clear, trace RAM windows) stays hand-written;
+      the sniffers and `msix_table` still decode with their own constants.
 - [x] **Specification and micro-architecture per block** (chapters 2-5):
       state machines, buffers, clock domains and reset.
-- [ ] **Interface waveforms** (e.g. WaveDrom) for the non-obvious handshakes:
-      CplD to R beats in the bridge, the DMA chunk sequence, the DDR4 AFI
-      write / read timing.
+- [x] **Interface waveforms** (WaveDrom, from simulation VCDs,
+      [6.9](docs/6-verification.md#69-interface-waveforms)): CplD to R
+      beats in the bridge, the DMA chunk sequence, the DDR4 AFI write /
+      read timing.
 - [x] **Verification plan**: features mapped to the tests
       ([6.6](docs/6-verification.md#66-verification-plan)).
 

@@ -11,7 +11,10 @@
 // once the last line is queued (reads queue behind it, so a later read
 // sees the data). Reads: the lines covering the burst are queued (at most
 // RD_MAX in flight, the response FIFO depth) and sliced into R beats.
-// One transaction at a time (the DMA engine never overlaps them).
+// Writes one at a time; a read burst is taken while the previous one's R
+// beats still leave, once all its lines are queued (v8: C2H reads ahead;
+// up to v7 each burst waited for the previous one's last R beat, so every
+// chunk paid the full DDR4 read latency).
 // Address: byte address in the 8 GB DDR window, line = addr[32:6].
 // Reset: the core reset (PCIe link reset, e.g. on every device open by
 // vfio) and the EMIF afi reset are independent. Both FIFO sides and the
@@ -82,6 +85,10 @@ module ddr_axi #(
   // Lines per beat (DW > 512) and beats per line (DW < 512)
   localparam int LPB = (DW > 512) ? DW / 512 : 1;
   localparam int LLPB = (LPB > 1) ? $clog2(LPB) : 1;
+  // Lines in flight (response FIFO depth). 32 gave 13.8 instead of 14.8
+  // cycles per 512 B for C2H in simulation, but the 32 x 512-bit register
+  // FIFO and its read mux failed core timing by 0.159 ns (0x59, 64 host
+  // reads); a block RAM FIFO would be the way to more
   localparam int RD_MAX = 16;
   localparam int REQ_W = 1 + 27 + 512 + 64;
 
@@ -166,6 +173,16 @@ module ddr_axi #(
   logic [26:0] rq_end;  // last line of the burst
   logic rq_done;
   logic [4:0] inflight;  // lines queued and not yet consumed
+  // Next read bursts, taken while the current one's R beats leave: their
+  // lines are queued at once (rq_*), their beats follow the current ones.
+  // RPD deep: one pending burst of 8 lines did not cover the DDR4 latency
+  // (simulation, 512 bits: the DMA port had a request 64 % of the time)
+  localparam int RPD = 4;
+  logic [32:0] rp_ra[RPD];
+  logic [8:0] rp_beats[RPD];
+  logic [1:0] rp_wp, rp_rp;
+  logic [2:0] rp_cnt;
+  wire rp_v = rp_cnt != 3'd0;
   logic [LLPB-1:0] rl;  // DW > 512: lines of the current beat collected
   // DW > 512: lines of the R beat collected so far (512 bits for DW 1024)
   localparam int RCW = (DW > 512) ? DW - 512 : 512;
@@ -173,6 +190,8 @@ module ddr_axi #(
 
   wire [32:0] aw_beat = {s_axi_awaddr[32:$clog2(BB)], {$clog2(BB) {1'b0}}};
   wire [32:0] ar_beat = {s_axi_araddr[32:$clog2(BB)], {$clog2(BB) {1'b0}}};
+  // Last line of a burst: last byte = start + beats * BB - 1
+  wire [26:0] ar_end_line = 27'((34'(ar_beat) + (34'(s_axi_arlen) + 34'd1) * 34'(BB) - 34'd1) >> 6);
 
   // Byte offset of a beat inside its line (DW < 512)
   function automatic logic [5:0] loff(input logic [32:0] a);
@@ -194,10 +213,18 @@ module ddr_axi #(
   endfunction
 
   wire w_fire = s_axi_wvalid && s_axi_wready;
+  // A read burst taken in A_R (arready: all lines of the newest burst
+  // queued, no burst pending), and the request-side state after this cycle
+  wire ar_take = (ast == A_R) && s_axi_arvalid && s_axi_arready;
+  logic rq_done_n;
+  logic [2:0] rp_cnt_n;
   // Read line request (A_R), on its own: rq_line / rq_done / inflight use it
   // instead of req_wr_c, whose W-side term put s_axi_wready -> rq_done on a
   // timing path (0x4C, -0.192 ns; masked by ast, but not for timing)
   wire rd_req_c = (ast == A_R) && !rq_done && !req_afull && inflight < 5'(RD_MAX);
+  assign rq_done_n = ar_take ? 1'b0 : (rq_done || (rd_req_c && rq_line == rq_end));
+  wire rp_pop = (ast == A_R) && rbeats == 9'd0 && rp_v;
+  assign rp_cnt_n = rp_cnt + 3'(ar_take) - 3'(rp_pop);
   // A line at the head of the response FIFO can be used for an R beat
   wire r_take = (ast == A_R) && !rsp_empty && (!s_axi_rvalid || s_axi_rready) && rbeats != 0;
   // DW > 512: the line completes a beat
@@ -273,6 +300,9 @@ module ddr_axi #(
       rq_line       <= '0;
       rq_end        <= '0;
       rq_done       <= 1'b0;
+      rp_wp         <= '0;
+      rp_rp         <= '0;
+      rp_cnt        <= '0;
       inflight      <= '0;
       rl            <= '0;
     end else begin
@@ -292,8 +322,7 @@ module ddr_axi #(
             ra <= ar_beat;
             rbeats <= 9'(s_axi_arlen) + 9'd1;
             rq_line <= ar_beat[32:6];
-            // Last byte of the burst: start + beats * BB - 1
-            rq_end <= 27'((34'(ar_beat) + (34'(s_axi_arlen) + 34'd1) * 34'(BB) - 34'd1) >> 6);
+            rq_end <= ar_end_line;
             rq_done <= 1'b0;
             rl <= '0;
             s_axi_awready <= 1'b0;
@@ -357,17 +386,38 @@ module ddr_axi #(
         end
 
         A_R: begin
+          // Request side: lines of the newest burst; the next burst is taken
+          // (arready) once they are all queued and none is pending
           if (rd_req_c) begin
             rq_line <= rq_line + 1'b1;
             if (rq_line == rq_end) rq_done <= 1'b1;
           end
+          if (ar_take) begin
+            rq_line <= ar_beat[32:6];
+            rq_end  <= ar_end_line;
+            rq_done <= 1'b0;
+            rp_wp   <= rp_wp + 1'b1;
+          end
+          rp_cnt <= rp_cnt_n;
+          s_axi_arready <= rq_done_n && rp_cnt_n < 3'(RPD);
+          // Response side: beats of the current burst, then the oldest
+          // pending one (rbeats = 0: all beats of the current burst taken)
+          if (rp_pop) begin
+            ra     <= rp_ra[rp_rp];
+            rbeats <= rp_beats[rp_rp];
+            rl     <= '0;
+            rp_rp  <= rp_rp + 1'b1;
+          end
           if (s_axi_rvalid && s_axi_rready) begin
             s_axi_rvalid <= 1'b0;
             if (s_axi_rlast) begin
-              s_axi_rlast   <= 1'b0;
-              s_axi_awready <= 1'b1;
-              s_axi_arready <= 1'b1;
-              ast           <= A_IDLE;
+              s_axi_rlast <= 1'b0;
+              // last beat of the last burst: back to idle
+              if (rbeats == 9'd0 && !rp_v && !ar_take) begin
+                s_axi_awready <= 1'b1;
+                s_axi_arready <= 1'b1;
+                ast           <= A_IDLE;
+              end
             end
           end
           if (r_take) begin
@@ -387,8 +437,12 @@ module ddr_axi #(
   end
 
   // Wide data registers (no reset, timing): DW > 512 write beat, read
-  // beat assembly and R data
+  // beat assembly and R data; pending read bursts
   always_ff @(posedge clk) begin
+    if (ar_take) begin
+      rp_ra[rp_wp]    <= ar_beat;
+      rp_beats[rp_wp] <= 9'(s_axi_arlen) + 9'd1;
+    end
     if (ast == A_W && w_fire) begin
       wbeat  <= (LPB * 512)'(s_axi_wdata);
       wbstrb <= (LPB * 64)'(s_axi_wstrb);

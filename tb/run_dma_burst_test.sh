@@ -13,6 +13,7 @@ verilator --cc --exe --build \
     --top-module tb_dma_top -GMAX_RD=${DMA_RD:-1} \
     -I../rtl \
     ../rtl/rtile_pkg.sv \
+    ../rtl/bar0_regs_pkg.sv \
     ../rtl/axi_ram.sv \
     ../rtl/dma_engine.sv \
     tb_dma_top.sv \

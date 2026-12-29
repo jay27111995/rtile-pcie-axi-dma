@@ -1,11 +1,14 @@
 # Throughput in MB/s (decimal), source tables in docs/9-performance.md.
 # chart dma4k: 4 KB DMA, write-back completion, 9.4.8.2 (2026-12-19, one
 #   method and day; 32 B / 128 B TLPs on the 64-bit build via burst_len 4 / 16,
-#   the TLP sizes of v3 / v4), MB/s = 4096 B / time.
+#   the TLP sizes of v3 / v4), MB/s = 4096 B / time. v6 / v7: same method
+#   on 0x3E / 0x4D (9.4.13, 2026-12-28); v8 on 0x57 / 0x5B (9.4.14 / 9.4.13, 2026-12-29).
 # chart ddr: DDR4 path, 1 MB DMA transfers and the 8 GB pattern test,
 #   0x37 (9.4.11, appendix C) and 0x3C (9.4.11).
 # chart maxrd: DMA to / from DDR4, 16 MB x 10, polled, 1 / 8 / 16 / 32 host
-#   reads in flight, 0x41 / 0x42 / 0x47 / 0x4D (9.4.12, 2026-12-28).
+#   reads in flight, 0x41 / 0x42 / 0x47 / 0x4D (9.4.12, 2026-12-28); v8 streaming
+#   with 32 / 64 reads, 0x58 / 0x57 (9.4.14), and C2H read-ahead, 0x5B
+#   (9.4.15, 2026-12-29).
 chart,group,label,build,direction,mbps
 dma4k,v3: 32 B TLPs,v3: 32 B TLPs,0x2F,H2C,52.7
 dma4k,v3: 32 B TLPs,v3: 32 B TLPs,0x2F,C2H,648
@@ -17,6 +20,14 @@ dma4k,v5: 256-bit,v5: 256-bit datapath,0x30,H2C,601
 dma4k,v5: 256-bit,v5: 256-bit datapath,0x30,C2H,2626
 dma4k,v5: 512-bit,v5: 512-bit datapath,0x2E,H2C,611
 dma4k,v5: 512-bit,v5: 512-bit datapath,0x2E,C2H,3127
+dma4k,v6: DDR4,v6: DDR4 controller,0x3E,H2C,610
+dma4k,v6: DDR4,v6: DDR4 controller,0x3E,C2H,3080
+dma4k,v7: 32 reads,v7: 32 host reads in flight,0x4D,H2C,2111
+dma4k,v7: 32 reads,v7: 32 host reads in flight,0x4D,C2H,3103
+dma4k,v8: streaming,v8: H2C streaming 64 reads,0x57,H2C,2148
+dma4k,v8: streaming,v8: H2C streaming 64 reads,0x57,C2H,3087
+dma4k,v8: C2H ahead,v8: and C2H read-ahead,0x5B,H2C,2156
+dma4k,v8: C2H ahead,v8: and C2H read-ahead,0x5B,C2H,3168
 ddr,Pattern write,Pattern test write 8 GB,0x37,sequencer,753
 ddr,Pattern write,Pattern test write 8 GB,0x3C,controller,19100
 ddr,Pattern read + check,Pattern test read + check 8 GB,0x37,sequencer,565
@@ -33,3 +44,9 @@ maxrd,16 reads,16 host reads in flight,0x47,H2C,6993
 maxrd,16 reads,16 host reads in flight,0x47,C2H,3154
 maxrd,32 reads,32 host reads in flight,0x4D,H2C,10062
 maxrd,32 reads,32 host reads in flight,0x4D,C2H,3153
+maxrd,v8: 32 reads,v8 streaming 32 host reads in flight,0x58,H2C,13210
+maxrd,v8: 32 reads,v8 streaming 32 host reads in flight,0x58,C2H,3146
+maxrd,v8: 64 reads,v8 streaming 64 host reads in flight,0x57,H2C,14018
+maxrd,v8: 64 reads,v8 streaming 64 host reads in flight,0x57,C2H,3150
+maxrd,v8: C2H ahead,v8 64 host reads in flight and C2H read-ahead,0x5B,H2C,14061
+maxrd,v8: C2H ahead,v8 64 host reads in flight and C2H read-ahead,0x5B,C2H,11732

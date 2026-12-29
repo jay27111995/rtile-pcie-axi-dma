@@ -61,7 +61,7 @@ reset-free RAM read address (0x2E). All fixes keep the function:
 | **0x2F** | **64** | **+0.138 ns** | +0.410 | **met** (hold +0.017 ns, removal +0.194 ns), same RTL as 0x2E (0x2B: +0.067 ns) |
 | **0x30** | **256** | **+0.110 ns** | +0.370 | **met** (hold +0.013 ns, removal +0.163 ns), same RTL as 0x2E (0x2C: 0.000 ns) |
 
-## A.3 DDR4 (builds 0x31-0x3C)
+## A.3 Design v6: DDR4 (builds 0x31-0x3C)
 
 | Build | Setup (core / afi_clk) | Result and fix |
 |-------|------------------------|----------------|
@@ -79,14 +79,14 @@ reset-free RAM read address (0x2E). All fixes keep the function:
 
 Details: [C. DDR4 Bring-up History](c-ddr4-history.md).
 
-## A.4 Sniffer fixes (builds 0x3D-)
+## A.4 Design v6: sniffer fixes (builds 0x3D-0x3E)
 
 | Build | Setup (core / afi_clk) | Result and fix |
 |-------|------------------------|----------------|
 | 0x3D | -0.036 / +0.192 ns | sniffer fixes (event queues, handshake capture, PCIe depth 124). 43 endpoints: DMA H2C local write data -> local RAM M20K (-0.036, unchanged logic), PCIe sniffer `full` -> event queue data enables (-0.013, new), `tx_rl_adapter` count -> FIFO memory enables (-0.010, unchanged logic) -> RAM write port registered in `axi_ram`; sniffer queue enables from registers only (room before the pop); TX adapter `not_full` register, free slot written every cycle |
 | **0x3E** | **0.000 / +0.212 ns** | **met on all clocks**, no 16746 warnings. Hardware: existing checks pass (DMA 32 / 32 byte-exact cases, MSI-X, DDR4 8 GB 19100 / 19150 MB/s, DMA to DDR, no AER); sniffer traces exact (every BAR write AW / W / B, the 8 B C2H AW / W / B, each TLP once, `lost` 0); `bw_test` 1 M back-to-back BAR writes and reads without a hang |
 
-## A.5 Host reads in flight (builds 0x3F-)
+## A.5 Design v7: host reads in flight (builds 0x3F-0x4E)
 
 All 512-bit; the third `build_fpga.sh` argument is `MAX_RD`. Also in these
 builds: TX credit registers on the PCIe status page (`0xA000`, CAPS at
@@ -109,3 +109,17 @@ builds: TX credit registers on the PCIe status page (`0xA000`, CAPS at
 | 0x4B / 0x4C | 32 / 16 | -0.191 / -0.192 ns | 752 / 777 endpoints: the 2-entry output queue became an MLAB, its output -> bridge RX decode (-0.171); `ddr_axi` `s_axi_wready` -> `rq_done` through the shared request strobe (-0.192, unchanged logic) -> output register + skid register; own read-request strobe in `ddr_axi` |
 | **0x4D** | 32 | **+0.012 / +0.233 ns** | **met** (hold +0.003, recovery +0.365), no 16746 warnings. Hardware: existing checks pass, CAPS 32, H2C byte offsets 1-7; 16 KB - 16 MB x 10 each: 50 / 50 pass, RX FIFO overflow 0; H2C to DDR 10062 MB/s at 16 MB, 10105 MB/s at 4 GB - 1 (byte-exact, also at offset 1 to the top of the 8 GB), no AER |
 | 0x4E | 16 | +0.054 / +0.238 ns | met (as 0x4D, 16 reads); built as a fallback, not loaded |
+| 0x4F | 32 | +0.012 / +0.233 ns | v7 RTL with the generated register decode (`bar0_regs_pkg`, v8 docs tooling): same slacks as 0x4D. Hardware: existing checks pass, sizes 16 KB - 16 MB 25 / 25, H2C to DDR 10033 MB/s at 16 MB, 10105 MB/s at 4 GB - 1, RX FIFO overflow 0, no AER |
+| 0x50 | 32 | -0.004 / +0.183 ns | v8 H2C streaming, bridge R one beat per cycle. 2 endpoints: `host_mrd_pending` -> TX_IDLE decision -> `s_axi_awaddr` enable. Reading the decision found a latent bug: with `dma_block_r` set and `dma_tx_pending` dropped, TX_IDLE fell through to the BAR branches and acted on an RX beat that `rx_st_ready` (low) had not taken, so it would run again -> while `dma_block_r` is set, TX_IDLE only sends DMA or idles |
+| **0x51** | 32 | **+0.001 / +0.149 ns** | **met** (hold +0.003, recovery +0.380), no 16746 warnings. v8 on hardware: existing checks pass, H2C / C2H byte offsets 1-7, sizes 16 KB - 16 MB 25 / 25, RX FIFO overflow 0, no AER; H2C to DDR 11651 MB/s at 16 MB (0x4F: 10033), 13501 MB/s at 4 GB - 1; C2H 3154 MB/s |
+| 0x52 | 64 | -0.081 ns | 0x51 RTL with 64 reads in flight (host shows `ExtTag+`). 146 endpoints: `s_done` read-add-write through a 64-way slot mux (-0.081), `cr_oh` -> `rx_tag_ok` (64-wide OR) -> `s_next` enables (-0.061), the R queue read mux -> DMA W queue (-0.054), `ddr_test` `bvalid` -> top B OR -> `tx_state` (-0.051), `s_next` -> `rt_next` mux -> `cpl_q` add (-0.028) -> per-slot `s_next` / `s_done` adds with one-hot enables, `cpl_q` add on use, R output + skid registers, BAR B handshake registered |
+| **0x53** | 64 | **+0.007 / +0.085 ns** | **met** (hold +0.009), no 16746 warnings. Hardware: existing checks pass, H2C / C2H byte offsets 1-7, sizes 16 KB - 16 MB 25 / 25, 8 GB DDR4 test, RX FIFO overflow 0, no AER; H2C to DDR 14054 MB/s at 16 MB (0x51, 32 reads: 11651), 14100 MB/s at 4 GB - 1; C2H 3149 MB/s |
+| 0x54 | 32 | -0.002 ns | 0x53 RTL with 32 reads. 2 endpoints: local RAM arbiter `arb_owner` -> `wready` -> H2C W queue `wq_d` select -> the next value with and without a pop computed from registers, `wfire` picks |
+| 0x55 | 64 | 0.000 / +0.049 ns | met with no margin (hold +0.021, recovery +0.392); not loaded, the RTL moved on with 0x56 |
+| 0x56 | 32 | -0.030 ns | 0x55 RTL with 32 reads. 3 endpoints: bridge `r_out_v` (`rvalid`) -> `rcnt` compare -> `s_load` -> H2C `s` (-0.030), H2C `wq_cnt` -> `wvalid` -> `ddr_axi` `w_fire` -> its state (-0.028) -> `r_lastb` (next R beat is the chunk's last) and `wvalid` registered |
+| **0x57** | 64 | **+0.032 / +0.250 ns** | **met** (hold +0.007, recovery +0.313), no 16746 warnings. Hardware: existing checks pass, H2C / C2H byte offsets 1-7, sizes 16 KB - 16 MB 25 / 25, 8 GB DDR4 test, RX FIFO overflow 0, no AER; H2C to DDR 14018 MB/s at 16 MB, 14100 MB/s at 4 GB - 1; C2H 3150 MB/s; 4 KB H2C / C2H 2148 / 3087 MB/s |
+| **0x58** | 32 | **0.000 / +0.198 ns** | **met** (hold 0.000, recovery +0.333), no 16746 warnings, same RTL as 0x57. Hardware: same checks pass; H2C to DDR 13210 MB/s at 16 MB, 13497 MB/s at 4 GB - 1; C2H 3146 MB/s |
+| 0x59 | 64 | -0.159 ns | v8 C2H read-ahead (engine streaming, `ddr_axi` 4 pending bursts and 32 lines in flight, bridge fill + TX buffer). 855 endpoints, led by the 32 x 512-bit `ddr_axi` response FIFO: `rbin` -> `rgray` / `rbin` / 32:1 read mux -> `s_axi_rdata` (-0.159 to -0.120); paths that met on 0x57 failed too (H2C W queue, bridge `tx_data_r`, -0.12), placement pressure from the added registers -> response FIFO back to 16 lines (simulation 14.8 instead of 13.8 cycles per 512 B) |
+| 0x5A | 32 | -0.012 ns | same RTL with 32 reads. 4 endpoints: `ddr_axi` `rgray` -> `rbeats` (-0.012), top `brg_rvalid_mux` -> BAR read CplD compare -> `tx_state` (-0.009) -> the compare registered (`bar_rd_cpl`) |
+| **0x5B** | 64 | **+0.007 / +0.124 ns** | **met** (hold +0.007, recovery +0.329), no 16746 warnings. v8 C2H read-ahead with a 16-line `ddr_axi` response FIFO. Hardware: existing checks pass, H2C / C2H byte offsets 1-7, sizes 16 KB - 16 MB 25 / 25, 8 GB DDR4 test, RX FIFO overflow 0, no AER; C2H from DDR 11732 MB/s at 16 MB (0x57: 3150), 11759 MB/s at 4 GB - 1; H2C 14061 MB/s; 4 KB H2C / C2H 2156 / 3168 MB/s |
+| **0x5C** | 32 | **+0.044 / +0.167 ns** | **met** (hold 0.000, recovery +0.260), no 16746 warnings, same RTL as 0x5B. Hardware: same checks pass; C2H 11748 MB/s at 16 MB, H2C 13322 MB/s |

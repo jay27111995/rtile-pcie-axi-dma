@@ -373,24 +373,69 @@ module top
   // 0x9000-0x9FFF: DDR4 bring-up test
   // 0xA000-0xAFFF: PCIe bridge status
   // 0xB000-0xFFFF: unmapped (reads 0, writes ignored)
+  // Bases and windows come from rtl/bar0_regs_pkg.sv (generated from
+  // regs/bar0.rdl); the same constants feed the host header and the docs.
   //=========================================================================
-  wire wr_to_dma = brg_awaddr[15:12] == 4'b0000;  // 0x0xxx
-  wire wr_to_ram = brg_awaddr[15:12] == 4'b0001;  // 0x1xxx
-  wire wr_to_pcie_snf = brg_awaddr[15:13] == 3'b001;  // 0x2xxx-0x3xxx
-  wire wr_to_axi_slv = brg_awaddr[15:13] == 3'b010;  // 0x4xxx-0x5xxx
-  wire wr_to_axi_mst = brg_awaddr[15:13] == 3'b011;  // 0x6xxx-0x7xxx
-  wire wr_to_msix = brg_awaddr[15:12] == 4'b1000;  // 0x8xxx
-  wire wr_to_ddr = brg_awaddr[15:12] == 4'b1001;  // 0x9xxx
-  wire wr_to_pstat = brg_awaddr[15:12] == 4'b1010;  // 0xAxxx
+  function automatic logic in_block(input logic [15:0] a, input logic [15:0] base, input int win);
+    return (a >> win) == (base >> win);
+  endfunction
+  wire wr_to_dma = in_block(
+      brg_awaddr[15:0], bar0_regs_pkg::BAR0_DMA_BASE, bar0_regs_pkg::BAR0_DMA_WIN_LOG2
+  );  // 0x0xxx
+  wire wr_to_ram = in_block(
+      brg_awaddr[15:0], bar0_regs_pkg::BAR0_RAM_BASE, bar0_regs_pkg::BAR0_RAM_WIN_LOG2
+  );  // 0x1xxx
+  wire wr_to_pcie_snf = in_block(
+      brg_awaddr[15:0], bar0_regs_pkg::BAR0_PCIE_SNF_BASE, bar0_regs_pkg::BAR0_PCIE_SNF_WIN_LOG2
+  );  // 0x2xxx-0x3xxx
+  wire wr_to_axi_slv = in_block(
+      brg_awaddr[15:0],
+      bar0_regs_pkg::BAR0_AXI_SNF_SLV_BASE,
+      bar0_regs_pkg::BAR0_AXI_SNF_SLV_WIN_LOG2
+  );  // 0x4xxx-0x5xxx
+  wire wr_to_axi_mst = in_block(
+      brg_awaddr[15:0],
+      bar0_regs_pkg::BAR0_AXI_SNF_MST_BASE,
+      bar0_regs_pkg::BAR0_AXI_SNF_MST_WIN_LOG2
+  );  // 0x6xxx-0x7xxx
+  wire wr_to_msix = in_block(
+      brg_awaddr[15:0], bar0_regs_pkg::BAR0_MSIX_BASE, bar0_regs_pkg::BAR0_MSIX_WIN_LOG2
+  );  // 0x8xxx
+  wire wr_to_ddr = in_block(
+      brg_awaddr[15:0], bar0_regs_pkg::BAR0_DDR_BASE, bar0_regs_pkg::BAR0_DDR_WIN_LOG2
+  );  // 0x9xxx
+  wire wr_to_pstat = in_block(
+      brg_awaddr[15:0], bar0_regs_pkg::BAR0_PSTAT_BASE, bar0_regs_pkg::BAR0_PSTAT_WIN_LOG2
+  );  // 0xAxxx
 
-  wire rd_to_dma = brg_araddr[15:12] == 4'b0000;  // 0x0xxx
-  wire rd_to_ram = brg_araddr[15:12] == 4'b0001;  // 0x1xxx
-  wire rd_to_pcie_snf = brg_araddr[15:13] == 3'b001;  // 0x2xxx-0x3xxx
-  wire rd_to_axi_slv = brg_araddr[15:13] == 3'b010;  // 0x4xxx-0x5xxx
-  wire rd_to_axi_mst = brg_araddr[15:13] == 3'b011;  // 0x6xxx-0x7xxx
-  wire rd_to_msix = brg_araddr[15:12] == 4'b1000;  // 0x8xxx
-  wire rd_to_ddr = brg_araddr[15:12] == 4'b1001;  // 0x9xxx
-  wire rd_to_pstat = brg_araddr[15:12] == 4'b1010;  // 0xAxxx
+  wire rd_to_dma = in_block(
+      brg_araddr[15:0], bar0_regs_pkg::BAR0_DMA_BASE, bar0_regs_pkg::BAR0_DMA_WIN_LOG2
+  );  // 0x0xxx
+  wire rd_to_ram = in_block(
+      brg_araddr[15:0], bar0_regs_pkg::BAR0_RAM_BASE, bar0_regs_pkg::BAR0_RAM_WIN_LOG2
+  );  // 0x1xxx
+  wire rd_to_pcie_snf = in_block(
+      brg_araddr[15:0], bar0_regs_pkg::BAR0_PCIE_SNF_BASE, bar0_regs_pkg::BAR0_PCIE_SNF_WIN_LOG2
+  );  // 0x2xxx-0x3xxx
+  wire rd_to_axi_slv = in_block(
+      brg_araddr[15:0],
+      bar0_regs_pkg::BAR0_AXI_SNF_SLV_BASE,
+      bar0_regs_pkg::BAR0_AXI_SNF_SLV_WIN_LOG2
+  );  // 0x4xxx-0x5xxx
+  wire rd_to_axi_mst = in_block(
+      brg_araddr[15:0],
+      bar0_regs_pkg::BAR0_AXI_SNF_MST_BASE,
+      bar0_regs_pkg::BAR0_AXI_SNF_MST_WIN_LOG2
+  );  // 0x6xxx-0x7xxx
+  wire rd_to_msix = in_block(
+      brg_araddr[15:0], bar0_regs_pkg::BAR0_MSIX_BASE, bar0_regs_pkg::BAR0_MSIX_WIN_LOG2
+  );  // 0x8xxx
+  wire rd_to_ddr = in_block(
+      brg_araddr[15:0], bar0_regs_pkg::BAR0_DDR_BASE, bar0_regs_pkg::BAR0_DDR_WIN_LOG2
+  );  // 0x9xxx
+  wire rd_to_pstat = in_block(
+      brg_araddr[15:0], bar0_regs_pkg::BAR0_PSTAT_BASE, bar0_regs_pkg::BAR0_PSTAT_WIN_LOG2
+  );  // 0xAxxx
 
   //=========================================================================
   // PCIe Sniffer - 0x2000-0x3FFF (128 entries)

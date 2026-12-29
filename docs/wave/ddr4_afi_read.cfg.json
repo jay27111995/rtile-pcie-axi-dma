@@ -1,0 +1,40 @@
+{
+ "vcd": "vcd/t32.vcd",
+ "clock": "TOP.afi_clk",
+ "trigger": {
+  "signal": "TOP.top.u_ddr_test.afi_rdata_en_full",
+  "value": 15,
+  "nth": 1
+ },
+ "pre": 6,
+ "cycles": 28,
+ "title": "DDR4 AFI: reads (tb_rtile test 32, C2H from DDR4, DDR4 model), afi_clk 333 MHz",
+ "note": "4.3.3: afi_rdata_en_full for each read burst; afi_rdata_valid comes back from the PHY (no afi_rlat in PHY-only mode); reads stay in order",
+ "signals": [
+  {
+   "label": "command (slot 0) bg.ba",
+   "vars": {
+    "cs": "TOP.top.u_ddr_test.afi_cs_n",
+    "act": "TOP.top.u_ddr_test.afi_act_n",
+    "a": "TOP.top.u_ddr_test.afi_addr",
+    "ba": "TOP.top.u_ddr_test.afi_ba",
+    "bg": "TOP.top.u_ddr_test.afi_bg"
+   },
+   "expr": "'-' if cs is None or cs & 1 else (('ACT' if not act & 1 else {5: 'RD', 4: 'WR', 2: 'PRE', 1: 'REF', 7: 'NOP'}.get((a >> 14) & 7, '?')) + ' ' + str(bg & 3) + '.' + str(ba & 3))",
+   "blank": [
+    "-"
+   ]
+  },
+  {
+   "label": "afi_rdata_en_full (slots)",
+   "sig": "TOP.top.u_ddr_test.afi_rdata_en_full",
+   "fmt": "hex"
+  },
+  {
+   "label": "afi_rdata_valid (slots)",
+   "sig": "TOP.top.u_ddr_test.afi_rdata_valid",
+   "fmt": "hex"
+  }
+ ],
+ "hscale": 2
+}

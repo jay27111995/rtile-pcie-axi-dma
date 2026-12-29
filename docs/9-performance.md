@@ -6,9 +6,16 @@ Performance measurements, analysis, and optimization roadmap for the PCIe-AXI br
 
 ![DDR4 path: bring-up sequencer vs. controller](perf/ddr.svg)
 
+![H2C and C2H to DDR4, 16 MB: 1 to 64 host reads in flight, v7 and v8](perf/maxrd.svg)
+
 The charts are generated from [perf/throughput.csv](perf/throughput.csv)
-by [perf/plot.py](perf/plot.py) (sources: 9.4.8.2 and 9.4.11). When a
-number in those tables changes, update the CSV and run the script.
+by [perf/plot.py](perf/plot.py) (sources: 9.4.8.2 / 9.4.13, 9.4.11 and
+9.4.12 / 9.4.14 / 9.4.15). When a number in those tables changes, update the CSV and run
+the script.
+
+Current state (v8, build 0x5B, 64 host reads in flight, C2H read-ahead,
+Gen4 x16): H2C to DDR4 14061 MB/s, C2H 11732 MB/s (16 MB), 4 KB H2C /
+C2H 2156 / 3168 MB/s; the limits and the next steps are in 9.6 and 9.7.
 
 ## 9.1 Current Configuration
 
@@ -18,9 +25,11 @@ number in those tables changes, update the CSV and run the script.
 | Link Speed | 16 GT/s per lane x16 (Gen4): ~31.5 GB/s per direction after 128b/130b encoding, before TLP overhead (Gen5 would be 32 GT/s, ~63 GB/s) |
 | Clock Frequency | 500 MHz (2 ns/cycle) |
 | AXI Data Width | DMA datapath `DMA_DATA_W`, default 512-bit (64 / 256 / 512 hardware-verified, [3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)); BAR access 64-bit |
-| Max Payload Size | 512 bytes (128 DW), DMA `burst_len` 64 (v5; 128 B in v4, 32 B up to v3) |
-| Max Read Request Size | 512 bytes (128 DW) (v5; 128 B in v4, 32 B up to v3) |
-| Outstanding Transactions | 1 |
+| Max Payload Size | 512 bytes (128 DW), DMA `burst_len` 64 (v5 and later; 128 B in v4, 32 B up to v3) |
+| Max Read Request Size | 512 bytes (128 DW) (v5 and later; 128 B in v4, 32 B up to v3) |
+| Host reads in flight | `MAX_RD` (build parameter): 64 in v8 (0x57, Extended Tag), 32 in v7 (0x4D), 1 up to v6 |
+| Host writes (MWr) in flight | two in the bridge (fill and TX buffer) since v8 0x5B, one before; C2H local reads ahead: 4 chunks |
+| Local memory | 4 KB on-chip RAM, 8 GB DDR4 (v6 and later, local bit 33) |
 
 ## 9.2 Test Platform
 
@@ -34,7 +43,7 @@ otherwise.
 | Root port | Ice Lake PCIe root port, Gen4 x16 |
 | OS / access | Linux, vfio-pci (IOMMU enabled) |
 | Link | `LnkCap 32GT/s x16`, `LnkSta 16GT/s (downgraded) x16`: trains at Gen4, not Gen5 |
-| Root complex limits | MaxPayload 512 B, MaxReadReq 512 B, RCB 64 B (the design uses up to 32 B TLPs to v3, 128 B from v4) |
+| Root complex limits | MaxPayload 512 B, MaxReadReq 512 B, RCB 64 B (the design uses up to 32 B TLPs to v3, 128 B from v4, 512 B from v5). The host answers each 512 B MRd with one 512 B CplD (v7 debug counters: CplD headers = MRds) |
 | NUMA | 2 sockets, 96 threads, FPGA on node 1 (CPUs 24-47, 72-95). Build 0x1C measurements are pinned to CPU 24; see [NUMA placement study](#945-numa-placement-study-build-0x1c) |
 
 **Reference:** Intel R-Tile Performance Design Example achieves ~59 GB/s read/write on Gen5 x16.
@@ -582,12 +591,17 @@ Single-transfer DMA throughput for 32 B and 128 B TLPs is in
 [Design v4](#946-design-v4-build-0x1d-variable-length-tlps-up-to-128-b):
 H2C 4 KB 0.053 -> 0.182 GB/s, C2H 4 KB 0.73 -> 1.17 GB/s. 512 B TLPs in
 [Design v5](#947-design-v5-build-0x21-512-b-tlps-tx-credit-checks): H2C 4 KB
-419 MB/s, C2H 4 KB 1254 MB/s.
+419 MB/s, C2H 4 KB 1254 MB/s. Sustained rates to and from DDR4 (1 MB - 4
+GB): [9.4.11](#9411-design-v6-ddr4-controller-build-0x3c) and, with host reads in
+flight, [9.4.12](#9412-design-v7-host-reads-in-flight-builds-0x41-0x4d):
+H2C 10062 MB/s, C2H 3153 MB/s at 16 MB (0x4D); with H2C streaming
+([9.4.14](#9414-design-v8-h2c-streaming-builds-0x51-0x58)) H2C 14018 MB/s (0x57), with C2H
+read-ahead ([9.4.15](#9415-design-v8-c2h-read-ahead-builds-0x59-0x5c)) C2H 11732 MB/s (0x5B).
 
-Still to do: multiple outstanding reads, TLPs over 128 B, back-to-back
-transfers (sustained rate) and bidirectional traffic.
+Still to do: RX beats taken while TX sends, more DDR4 lines in flight for
+C2H, bidirectional traffic.
 
-### 9.4.11 DDR4 controller (Build 0x3C)
+### 9.4.11 Design v6: DDR4 controller (Build 0x3C)
 
 512-bit DMA, 512 B TLPs, polled, 3 runs, NUMA-pinned (`numactl -N 1 -m
 1`), afi_clk 334.1 MHz. The DMA paths use the DDR4 window (local bit 33).
@@ -624,7 +638,7 @@ the runs; the 8 GB pattern test still passes.
   afi cycles); the controller needs 1.11 / 1.13 afi cycles per line for
   the pattern test ([4.2](4-ddr4/mas.md)).
 
-### 9.4.12 Host reads in flight (Builds 0x41 / 0x42 / 0x47 / 0x4D)
+### 9.4.12 Design v7: host reads in flight (Builds 0x41-0x4D)
 
 In-order read-ahead (`MAX_RD`, [3.1.2.3](3-dma-engine/spec.md#3123-max_rd-host-reads-in-flight)):
 0x41 keeps one host read in flight (as before), 0x42 eight, 0x47 sixteen,
@@ -647,7 +661,7 @@ One read in flight (0x41), 16 MB x 10: H2C 26.6 ms, 630 MB/s; C2H 5.32
 ms, 3153 MB/s (as 0x3C / 0x3E). C2H is the same on all builds. 0x4D also
 passes 4 GB - 1 at host offset 1 to the top of the 8 GB (10105 MB/s).
 
-![H2C and C2H to DDR4, 16 MB: 1, 8, 16 and 32 host reads in flight](perf/maxrd.svg)
+![H2C and C2H to DDR4, 16 MB: 1 to 64 host reads in flight, v7 and v8](perf/maxrd.svg)
 
 - H2C grows with the reads in flight: 630 -> 3801 -> 6993 -> 10062 MB/s
   at 16 MB (1 / 8 / 16 / 32 reads), 16x in all. Up to 16 reads, bytes in
@@ -663,6 +677,111 @@ passes 4 GB - 1 at host offset 1 to the top of the 8 GB (10105 MB/s).
 - Checks on all builds: `dump_debug test`, `dma_test all` / `irq`,
   `credits` (CAPS 1 / 8 / 16 / 32), DDR4 `rw` / `sweep` / 8 GB pattern
   (19100 / 19150 MB/s), H2C byte offsets 1 / 3 / 5 / 7, no AER.
+
+### 9.4.13 4 KB DMA per version, v5 - v8 (Builds 0x2E / 0x3E / 0x4D / 0x57)
+
+Same method as 9.4.8.2 (local RAM, write-back completion, `dma_test
+compare 4096 1000`, 3 rounds, rounds within 3 %), tool pinned to one CPU
+of the endpoint's NUMA node at the `performance` governor, 512-bit, 512 B
+TLPs. v6 / v7 measured 2026-12-28, v8 2026-12-29.
+
+| Build | Version | H2C 4 KB | C2H 4 KB |
+|-------|---------|----------|----------|
+| 0x2E | v5 | 6.70 us, 611 MB/s | 1.31 us, 3127 MB/s |
+| 0x3E | v6 (DDR4) | 6.71 us, 610 MB/s | 1.33 us, 3080 MB/s |
+| 0x4D | v7 (32 reads in flight) | 1.94 us, 2111 MB/s | 1.32 us, 3103 MB/s |
+| 0x57 | v8 (H2C streaming, 64 reads) | 1.91 us, 2148 MB/s | 1.33 us, 3087 MB/s |
+| 0x5B | v8 (and C2H read-ahead) | 1.90 us, 2156 MB/s | 1.29 us, 3168 MB/s |
+
+- v6 does not change the local RAM path: equal to v5 within 2 %.
+- v7: a 4 KB H2C is 8 reads of 512 B; they now overlap instead of waiting
+  about 0.8 us each (3.5x). The rest is the fixed start and completion
+  cost (about 1.3 us, the same as C2H) and the one-chunk-at-a-time engine.
+- v8: 4 KB is 8 reads, all in flight on v7 already; streaming saves the
+  chunk-buffer wait (2 %). The fixed cost dominates at this size.
+- C2H is unchanged: it does not use host reads.
+- Sustained rates (DDR4, 1 MB and more) are in 9.4.11 and 9.4.12.
+
+### 9.4.14 Design v8: H2C streaming (Builds 0x51-0x58)
+
+H2C streams R beats into local W beats (no chunk buffer, B counted,
+[MAS 3.2.4.1](3-dma-engine/mas.md#3241-state-machines)); the bridge returns one R beat per
+cycle. 0x58 has 32 host reads in flight, 0x57 64 (Extended Tag; same
+RTL). Same method as 9.4.12 (`dma_test <dev> ddr <size> <iters>`,
+polled, `numactl -N $NODE -m $NODE`, Gen4 x16), 2026-12-29.
+
+| Size, iterations | H2C, 32 reads (0x58) | H2C, 64 reads (0x57) | C2H (0x57) |
+|------------------|----------------------|----------------------|------------|
+| 4 KB, 10 | 3.4 us, 1218 MB/s | 3.5 us, 1163 MB/s | 3.4 us, 1198 MB/s |
+| 64 KB, 10 | 11.7 us, 5592 MB/s | 13.4 us, 4892 MB/s | 22.9 us, 2867 MB/s |
+| 1 MB, 10 | 98.5 us, 10649 MB/s | 87.6 us, 11974 MB/s | 335 us, 3133 MB/s |
+| 16 MB, 10 | 1.27 ms, 13210 MB/s | 1.20 ms, 14018 MB/s | 5.33 ms, 3150 MB/s |
+| 256 MB, 3 | 19.9 ms, 13497 MB/s | 19.1 ms, 14062 MB/s | 85.5 ms, 3140 MB/s |
+| 4 GB - 1, 1 | 0.318 s, 13497 MB/s | 0.305 s, 14100 MB/s | 1.368 s, 3139 MB/s |
+
+4 KB per version (9.4.13 method, 0x57): H2C 1.91 us, 2148 MB/s; C2H 1.33
+us, 3087 MB/s.
+
+- 32 reads: 10062 -> 13210 MB/s at 16 MB over v7 (0x4D), 1.31x. Now the
+  reads in flight set the rate: 32 x 512 B = 16 KB per host round trip of
+  about 1.2 us is 13.6 GB/s. The first v8 build (0x51, before the timing
+  fixes of 0x52-0x56) gave 11651 MB/s at 16 MB, 13501 MB/s at 4 GB - 1.
+- 64 reads add only 4 % (14100 MB/s): the ceiling from reads in flight
+  doubles to about 27 GB/s, so another limit is reached. Estimate (not
+  yet measured with a counter): the bridge takes RX beats only in
+  `TX_IDLE`; each 512 B MRd takes the TX machine out of `TX_IDLE` for about
+  2 cycles, against 16 cycles of CplD data, so 16 / 18 x 16 GB/s = 14.2
+  GB/s.
+- Small transfers do not gain from 64 reads (64 KB is 128 reads; the
+  start and completion cost dominates).
+- C2H is unchanged (3.15 GB/s): its engine still takes one chunk at a
+  time (9.6).
+- Checks on both builds: `dump_debug test`, `dma_test all` / `irq` /
+  `credits` (CAPS 32 / 64), DDR4 `rw` / `sweep` / 8 GB pattern (19100 /
+  19150 MB/s), H2C and C2H byte offsets 1 / 3 / 5 / 7, `ddr` 16 KB - 16 MB
+  5 / 5 each, 4 GB - 1 also at offset 1 to the top of the 8 GB, RX FIFO
+  overflow 0, no AER.
+
+### 9.4.15 Design v8: C2H read-ahead (Builds 0x59-0x5C)
+
+C2H reads the local side ahead and streams
+([MAS 3.2.5](3-dma-engine/mas.md#325-c2h-engine)): local reads for up to
+4 chunks in flight, R beats straight into host W beats; `ddr_axi` takes
+the next read burst while the previous one's data still leaves (up to 4
+waiting, 16 lines in flight); the bridge fills the next MWr while it sends
+one. 0x5C has 32 host reads in flight, 0x5B 64 (same RTL). Same method as
+9.4.12, 2026-12-29.
+
+| Size, iterations | C2H, 0x5C | C2H, 0x5B | H2C, 0x5B |
+|------------------|-----------|-----------|-----------|
+| 4 KB, 10 | 3.0 us, 1385 MB/s | 3.0 us, 1385 MB/s | 3.6 us, 1141 MB/s |
+| 64 KB, 10 | 9.3 us, 7027 MB/s | 9.8 us, 6675 MB/s | 13.6 us, 4818 MB/s |
+| 1 MB, 10 | 96.2 us, 10902 MB/s | 93.9 us, 11163 MB/s | 86.3 us, 12149 MB/s |
+| 16 MB, 10 | 1.43 ms, 11748 MB/s | 1.43 ms, 11732 MB/s | 1.19 ms, 14061 MB/s |
+| 256 MB, 3 | 22.8 ms, 11770 MB/s | 22.8 ms, 11758 MB/s | 19.1 ms, 14057 MB/s |
+| 4 GB - 1, 1 | 0.365 s, 11772 MB/s | 0.365 s, 11759 MB/s | 0.305 s, 14099 MB/s |
+
+4 KB per version (9.4.13 method, 0x5B): H2C 1.90 us, 2156 MB/s; C2H 1.29
+us, 3168 MB/s.
+
+- C2H to the host from DDR4: 3150 -> 11732 MB/s at 16 MB (3.7x); 64 KB
+  2867 -> 6675-7027 MB/s. H2C is unchanged (14061 MB/s with 64 reads,
+  13322 with 32).
+- 11.7 GB/s is 21.8 core cycles per 512 B; simulation gives 14.8 (test
+  35, shorter DDR4 model latency). Estimate (not yet measured with a
+  counter): 16 lines in flight (1 KB) over a DDR4 round trip of about 88
+  ns seen from the core side; 32 lines gave 13.8 cycles in simulation but
+  failed timing as registers (0x59), so the next step is a block RAM
+  response FIFO.
+- 4 KB C2H changes little (3087 -> 3168 MB/s): 8 chunks, the fixed start
+  and completion cost dominates.
+- Builds: 0x59 / 0x5A (32-line response FIFO) failed timing, 0x5B / 0x5C
+  met (appendix A).
+- Checks on both builds: `dump_debug test`, `dma_test all` / `irq` /
+  `credits` (CAPS 32 / 64), DDR4 `rw` / `sweep` / 8 GB pattern (19100 /
+  19150 MB/s), H2C and C2H byte offsets 1 / 3 / 5 / 7, `ddr` 16 KB - 16 MB
+  5 / 5 each, 4 GB - 1 also at offset 1 to the top of the 8 GB, RX FIFO
+  overflow 0, no AER.
 
 ## 9.5 Simulation Benchmarks
 
@@ -693,6 +812,28 @@ Efficiency: 32 / (32 + 20) = 61.5%
    is 32 round trips of ~0.7 us
 2. Payload size: 512 B since v5, the R-Tile and host maximum
 3. 64-bit AXI vs 512-bit AVST native interface (4 GB/s at 500 MHz)
+
+**Bottlenecks (v7, build 0x4D):** Gen4 x16 is 31.5 GB/s per direction; with
+512 B TLPs (about 5 % header overhead) about 25-28 GB/s at the link.
+
+| Limit | Ceiling | Where |
+|-------|---------|-------|
+| H2C engine: one chunk at a time (R beats into the buffer, then the local write burst, then B) | ~10.5 GB/s (about 25 cycles per 512 B); measured 10.06 | MAS 3.2.4 |
+| C2H engine: local read of a chunk, then its MWr, then the next chunk; one MWr buffered in the bridge | ~3.2 GB/s (about 82 cycles per 512 B from DDR4); measured 3.15 | MAS 3.2.5, 2.2.5 |
+| RX path: one 256-bit segment per cycle out of `rx_seg_fifo` into the bridge | 16 GB/s | MAS 2.2.2.1 |
+| Host reads in flight: 32 (5-bit tags, Extended Tag needed for more) x 512 B / ~1.2 us | ~13 GB/s | spec 2.1.5.1 |
+| DDR4 channel 0 | 19.1 GB/s measured (21.3 GB/s peak) | 4.1 |
+
+**Bottlenecks (v8, builds 0x57 / 0x58, C2H from 0x5B):** the chunk
+buffers are gone (streaming); the table above still holds for DDR4.
+
+| Limit | Ceiling | Where |
+|-------|---------|-------|
+| Host reads in flight: 32 x 512 B / ~1.2 us | ~13.6 GB/s; measured 13.5 (0x58) | spec 2.1.5.1 |
+| RX path: beats taken only in `TX_IDLE`; each MRd sent blocks about 2 of every 18 cycles | ~14.2 GB/s (estimate); measured 14.1 with 64 reads (0x57) | MAS 2.2.6 |
+| RX path: one 256-bit segment per cycle | 16 GB/s | MAS 2.2.2.1 |
+| C2H (0x5B): `ddr_axi` 16 lines (1 KB) in flight over the DDR4 round trip | ~11.7 GB/s (estimate: ~88 ns round trip); measured 11.7 | MAS 4.2.4 |
+| C2H: bridge takes the next AW about 6 cycles after a write's last W beat (8 + 6 cycles per 512 B at 512 bits) | ~18 GB/s | MAS 2.2.5 |
 
 ## 9.7 Optimization Roadmap
 
@@ -727,6 +868,20 @@ Use native 512-bit AVST interface instead of 64-bit AXI. **Done in v5**
 
 ### 9.7.4 Phase 4: Scatter-Gather DMA (Medium)
 Descriptor-based transfers for zero-copy I/O.
+
+### 9.7.5 Phase 5: Engine Pipelining (v8)
+H2C streaming writes: each R beat goes out as a W beat (one register for
+a lane shift between host and local side), the local AW is sent when the
+chunk is planned, and the next chunk starts without waiting for B (B
+counted). **Done** (0x57 / 0x58, 9.4.14): H2C to DDR4 13210 / 14018 MB/s
+at 16 MB with 32 / 64 reads (v7: 10062). Next, in this order:
+
+1. RX beats taken while TX sends (CplD handling does not need the TX
+   machine): H2C up to the 16 GB/s RX path.
+2. C2H: local reads ahead, more than one MWr buffered in the bridge.
+   **Done** (0x5B / 0x5C, 9.4.15): C2H 3150 -> 11732 MB/s. Next: a block
+   RAM response FIFO in `ddr_axi` for more lines in flight (DDR4 reads
+   19.1 GB/s).
 
 ## 9.8 Timing Analysis History
 
@@ -772,4 +927,12 @@ sudo ./dma_test $PCIE_EP irq_trace 256
 sudo ./dump_debug $PCIE_EP start
 sudo ./dma_test $PCIE_EP c2h 64
 sudo ./dump_debug $PCIE_EP dma 20
+
+# v6 / v7: sustained DMA to / from DDR4 (host -> DDR4 -> host, byte-exact)
+sudo numactl -N $NODE -m $NODE ./dma_test $PCIE_EP ddr 16777216 10
+DMA_TEST_OFFSET=1 DMA_TEST_DDR=0x100000000 sudo -E numactl -N $NODE -m $NODE ./dma_test $PCIE_EP ddr 4294967295 1
+
+# v7: host reads in flight of the loaded build (CAPS), read path state
+sudo ./dma_test $PCIE_EP credits
+sudo ./dma_test $PCIE_EP rddbg
 ```

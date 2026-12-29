@@ -1,0 +1,227 @@
+// BAR0 register map: the single source (README "Register map as a single
+// source"). regs/gen_regs.py generates from it:
+//   host/lib/bar0_regs.h    offsets, fields, block bases for the host tools
+//   rtl/bar0_regs_pkg.sv    block bases and register offsets for the RTL
+//   docs: the register tables between <!-- regs:<block> --> markers
+// The register logic itself stays in the RTL blocks (it has side effects:
+// start pulses, read-to-clear, trace RAM windows).
+//
+// All registers are 64 bits wide and accessed as whole QWs (1-DW accesses
+// to either half also work, spec 2.1.4). BAR0 is 4 MB; top decodes address
+// bits [15:12], so the map repeats every 64 KB.
+
+default regwidth = 64;
+default accesswidth = 64;
+
+//-----------------------------------------------------------------------------
+// DMA engine (rtl/dma_engine.sv, spec 3.1.4)
+//-----------------------------------------------------------------------------
+addrmap dma {
+    name = "DMA engine";
+    desc = "Transfer registers (spec 3.1.4).";
+    reg {
+        name = "ctrl";
+        field { sw = rw; hw = rw; hwclr;
+                desc = "1 starts a transfer; cleared by hardware when it starts. Written while busy: stays 1 and starts when the engine is free"; } start[0:0] = 0;
+        field { sw = rw; hw = r; desc = "0 = H2C, 1 = C2H; sampled at start"; } dir[1:1] = 0;
+        field { sw = rw; hw = r; desc = "1 = MSI-X vector 0 on completion"; } irq_en[2:2] = 0;
+        field { sw = rw; hw = r; desc = "1 = completion record to wb_addr"; } wb_en[3:3] = 0;
+        field { sw = rw; hw = r; desc = "1 = the first chunk ends on a 64-byte host boundary"; } align64[4:4] = 0;
+    } ctrl @ 0x00;
+    reg {
+        name = "status";
+        field { sw = r; hw = w; desc = "a transfer, or its completion record, is in progress"; } busy[0:0] = 0;
+        field { sw = r; hw = w; rclr; desc = "a transfer has finished since the last read of status; reading clears it"; } done[1:1] = 0;
+        field { sw = r; hw = w; desc = "the last start was refused (spec 3.1.7.1); cleared by the next accepted start"; } error[2:2] = 0;
+    } status @ 0x08;
+    reg { name = "host_addr";
+          field { sw = rw; hw = r; desc = "host byte address, sampled at start"; } addr[63:0] = 0; } host_addr @ 0x10;
+    reg { name = "local_addr";
+          field { sw = rw; hw = r; desc = "local byte address; bit 33 selects the DDR4 (spec 3.1.3.2)"; } addr[33:0] = 0; } local_addr @ 0x18;
+    reg { name = "length";
+          field { sw = rw; hw = r; desc = "transfer length in bytes, 1 to 2^32 - 1"; } bytes[31:0] = 0; } length @ 0x20;
+    reg { name = "burst_len";
+          field { sw = rw; hw = r; desc = "maximum chunk size in QWs, clamped to 1..64"; } qws[7:0] = 64; } burst_len @ 0x28;
+    reg { name = "wb_addr";
+          field { sw = rw; hw = r; desc = "host address of the 8-byte completion record"; } addr[63:0] = 0; } wb_addr @ 0x30;
+    reg { name = "wb_seq";
+          field { sw = r; hw = w; desc = "finished transfers (refused starts included), wraps after 2^32"; } count[31:0] = 0; } wb_seq @ 0x38;
+};
+
+//-----------------------------------------------------------------------------
+// Local RAM (rtl/axi_ram.sv): 4 KB, one QW per BAR access
+//-----------------------------------------------------------------------------
+addrmap ram {
+    name = "Local RAM";
+    desc = "4 KB on-chip RAM, also the DMA local target below local bit 33.";
+    external mem { mementries = 512; memwidth = 64; } data @ 0x0;
+};
+
+//-----------------------------------------------------------------------------
+// Sniffers (rtl/pcie_sniffer.sv, rtl/axi_sniffer.sv, spec 5.1)
+//-----------------------------------------------------------------------------
+regfile snf_common {
+    reg {
+        name = "control";
+        field { sw = rw; hw = r; desc = "write 1: start; read: running"; } start[0:0] = 0;
+        field { sw = rw; hw = r; desc = "write 1: stop; read: full"; } stop[1:1] = 0;
+        field { sw = w; hw = r; desc = "write 1: clear the trace, the counters and the timestamp"; } clear[2:2] = 0;
+    } control @ 0x000;
+    reg { name = "write_ptr"; field { sw = r; hw = w; desc = "next entry"; } ptr[15:0] = 0; } write_ptr @ 0x008;
+    reg { name = "entries"; field { sw = r; hw = w; desc = "entries captured"; } count[15:0] = 0; } entries @ 0x010;
+    reg { name = "count0"; field { sw = r; hw = w; desc = "PCIe: RX TLPs seen; AXI: AW transactions seen"; } count[31:0] = 0; } count0 @ 0x018;
+    reg { name = "count1"; field { sw = r; hw = w; desc = "PCIe: TX TLPs seen; AXI: AR transactions seen"; } count[31:0] = 0; } count1 @ 0x020;
+    reg { name = "timestamp"; field { sw = r; hw = w; desc = "current timestamp, 2 ns"; } ts[63:0] = 0; } timestamp @ 0x028;
+    reg { name = "lost"; field { sw = r; hw = w; desc = "events not stored while running and not full; cleared by clear"; } count[31:0] = 0; } lost @ 0x030;
+};
+
+addrmap pcie_snf {
+    name = "PCIe sniffer";
+    desc = "124 x 64 B TLP trace (spec 5.1.3).";
+    snf_common common @ 0x000;
+    reg qw_t { field { sw = r; hw = w; } v[63:0] = 0; };
+    qw_t last_rx[6] @ 0x040 += 0x8;
+    qw_t last_tx[6] @ 0x080 += 0x8;
+    external mem { mementries = 992; memwidth = 64;
+                   desc = "trace: entry n at 0x100 + 64 n (8 QWs, spec 5.1.3.2)"; } trace @ 0x100;
+};
+
+addrmap axi_snf_slv {
+    name = "AXI slave sniffer";
+    desc = "128 x 32 B trace of the BAR AXI port (spec 5.1.4).";
+    snf_common common @ 0x000;
+    external mem { mementries = 512; memwidth = 64;
+                   desc = "trace: entry n at 0x040 + 32 n (4 QWs, spec 5.1.4.1)"; } trace @ 0x040;
+};
+
+addrmap axi_snf_mst {
+    name = "AXI master sniffer";
+    desc = "256 x 32 B trace of the DMA host port (spec 5.1.4); entries 254 and 255 lie past the 8 KB window and cannot be read (8.6.1).";
+    snf_common common @ 0x000;
+    external mem { mementries = 1016; memwidth = 64;
+                   desc = "trace: entry n at 0x040 + 32 n (4 QWs, spec 5.1.4.1); entries 0-253 readable"; } trace @ 0x040;
+};
+
+//-----------------------------------------------------------------------------
+// MSI-X table and PBA (rtl/msix_table.sv, spec 2.1.6)
+//-----------------------------------------------------------------------------
+addrmap msix {
+    name = "MSI-X";
+    desc = "Table (4 vectors x 16 B) and PBA, PCIe 6.0 6.8.2 (spec 2.1.6).";
+    regfile vector_t {
+        reg { name = "vector address";
+              field { sw = rw; hw = r; desc = "DW0 Message Address, DW1 Message Upper Address"; } addr[63:0] = 0; } addr @ 0x0;
+        reg { name = "vector data / control";
+              field { sw = rw; hw = r; desc = "DW2 Message Data"; } data[31:0] = 0;
+              field { sw = rw; hw = r; desc = "DW3 Vector Control bit 0: mask (reset: masked)"; } mask[32:32] = 1; } ctrl @ 0x8;
+    };
+    vector_t vector[4] @ 0x000 += 0x10;
+    reg { name = "PBA";
+          field { sw = r; hw = w; desc = "bit n = vector n pending"; } pending[3:0] = 0; } pba @ 0x800;
+};
+
+//-----------------------------------------------------------------------------
+// DDR4 test block and DMA port (rtl/ddr_test.sv, spec 4.1.4)
+//-----------------------------------------------------------------------------
+addrmap ddr {
+    name = "DDR4";
+    desc = "Status, single bursts, pattern test (spec 4.1.4).";
+    reg {
+        name = "STATUS";
+        field { sw = r; hw = w; } pll_locked[0:0] = 0;
+        field { sw = r; hw = w; } local_reset_done[1:1] = 0;
+        field { sw = r; hw = w; } local_cal_success[2:2] = 0;
+        field { sw = r; hw = w; } local_cal_fail[3:3] = 0;
+        field { sw = r; hw = w; } afi_cal_success[4:4] = 0;
+        field { sw = r; hw = w; } afi_cal_fail[5:5] = 0;
+        field { sw = r; hw = w; desc = "calibrated and all banks precharged; jobs start only then"; } ready[6:6] = 0;
+        field { sw = r; hw = w; desc = "a job runs"; } busy[8:8] = 0;
+        field { sw = r; hw = w; desc = "errors or a read timeout in the last job"; } error[9:9] = 0;
+        field { sw = r; hw = w; } read_timeout[10:10] = 0;
+        field { sw = r; hw = w; desc = "write latency from calibration"; } afi_wlat[21:16] = 0;
+    } STATUS @ 0x000;
+    reg { name = "CMD";
+          field { sw = rw; hw = r; desc = "1 burst write, 2 burst read, 3 pattern test, 4 pattern write, 5 pattern read / check; ignored while busy"; } cmd[2:0] = 0; } CMD @ 0x008;
+    reg { name = "ADDR";
+          field { sw = rw; hw = r; desc = "[6:0] column[9:3], [8:7] bank group, [10:9] bank, [27:11] row"; } addr[27:0] = 0; } ADDR @ 0x010;
+    reg { name = "COUNT"; field { sw = rw; hw = r; desc = "pattern: bursts"; } count[31:0] = 0; } COUNT @ 0x018;
+    reg { name = "START"; field { sw = rw; hw = r; desc = "pattern: first burst (line index)"; } start[31:0] = 0; } START @ 0x020;
+    reg { name = "SEED"; field { sw = rw; hw = r; desc = "pattern seed"; } seed[63:0] = 0; } SEED @ 0x028;
+    reg { name = "ERRCNT"; field { sw = r; hw = w; desc = "failing bursts of the last job"; } count[31:0] = 0; } ERRCNT @ 0x030;
+    reg { name = "ERRIDX"; field { sw = r; hw = w; desc = "first failing burst"; } idx[31:0] = 0; } ERRIDX @ 0x038;
+    reg { name = "WRCYC"; field { sw = r; hw = w; desc = "afi cycles of the write phase"; } cyc[47:0] = 0; } WRCYC @ 0x040;
+    reg { name = "RDCYC"; field { sw = r; hw = w; desc = "afi cycles of the read phase"; } cyc[47:0] = 0; } RDCYC @ 0x048;
+    reg { name = "AFIFREQ"; field { sw = r; hw = w; desc = "afi_clk cycles per 2^WIN_LOG2 core cycles"; } cnt[23:0] = 0; } AFIFREQ @ 0x050;
+    reg { name = "REFCNT"; field { sw = r; hw = w; desc = "refreshes since calibration (wraps every 8.9 h)"; } count[31:0] = 0; } REFCNT @ 0x058;
+    reg { name = "PORTWR"; field { sw = r; hw = w; desc = "64 B lines written for the DMA port"; } count[31:0] = 0; } PORTWR @ 0x060;
+    reg { name = "PORTRD"; field { sw = r; hw = w; desc = "64 B lines read for the DMA port"; } count[31:0] = 0; } PORTRD @ 0x068;
+    reg qw_rw_t { field { sw = rw; hw = r; } v[63:0] = 0; };
+    reg qw_ro_t { field { sw = r; hw = w; } v[63:0] = 0; };
+    qw_rw_t WBUF[8] @ 0x100 += 0x8;
+    qw_ro_t RBUF[8] @ 0x140 += 0x8;
+    qw_ro_t EBUF[8] @ 0x180 += 0x8;
+};
+
+//-----------------------------------------------------------------------------
+// PCIe status page (rtl/pcie_status.sv, spec 2.1.7): read-only
+//-----------------------------------------------------------------------------
+addrmap pstat {
+    name = "PCIe status";
+    desc = "TX credits, CAPS and host read debug, read-only (spec 2.1.7).";
+    reg { name = "TX_CRDT";
+          field { sw = r; hw = w; desc = "per type t (P 0, NP 1, CPL 2) at [t*20 +: 20]: {init done hdr, init done data, infinite hdr, infinite data, header credits (6), data credits (10)}"; } v[59:0] = 0; } TX_CRDT @ 0x000;
+    reg { name = "TX_EARLY";
+          field { sw = r; hw = w; desc = "TLPs sent before TX credit init finished"; } count[15:0] = 0; } TX_EARLY @ 0x008;
+    reg { name = "CAPS";
+          field { sw = r; hw = w; desc = "MAX_RD: host reads the bridge keeps in flight (build parameter)"; } max_rd[6:0] = 0; } CAPS @ 0x010;
+    reg { name = "RD_SLOTS";
+          field { sw = r; hw = w; } arready[0:0] = 0;
+          field { sw = r; hw = w; } mrd_pending[1:1] = 0;
+          field { sw = r; hw = w; } cpl_active[2:2] = 0;
+          field { sw = r; hw = w; } rq_cnt[4:3] = 0;
+          field { sw = r; hw = w; } head_fresh[6:5] = 0;
+          field { sw = r; hw = w; } head_sent[7:7] = 0;
+          field { sw = r; hw = w; desc = "QWs the head beat needs"; } need[14:8] = 0;
+          field { sw = r; hw = w; desc = "head slot QWs"; } head_qws[22:16] = 0;
+          field { sw = r; hw = w; desc = "head slot QWs written"; } head_done[30:24] = 0;
+          field { sw = r; hw = w; desc = "head beat"; } rk[39:32] = 0;
+          field { sw = r; hw = w; } ret_ptr[47:40] = 0;
+          field { sw = r; hw = w; } send_ptr[55:48] = 0;
+          field { sw = r; hw = w; } alloc_ptr[63:56] = 0;
+    } RD_SLOTS @ 0x018;
+    reg { name = "RD_SENT";
+          field { sw = r; hw = w; desc = "s_sent: slots whose MRd is out"; } sent[63:0] = 0; } RD_SENT @ 0x020;
+    reg { name = "RD_CPL";
+          field { sw = r; hw = w; desc = "completions without data"; } nodata[15:0] = 0;
+          field { sw = r; hw = w; desc = "CplD headers dropped (tag not in flight)"; } dropped[31:16] = 0;
+          field { sw = r; hw = w; desc = "CplD headers taken"; } cpld[63:32] = 0; } RD_CPL @ 0x028;
+    reg { name = "RD_MRD";
+          field { sw = r; hw = w; desc = "rx_seg_fifo overflow (sticky)"; } rx_ovf[0:0] = 0;
+          field { sw = r; hw = w; desc = "completions with status other than SC"; } badst[31:16] = 0;
+          field { sw = r; hw = w; desc = "MRds sent"; } mrd[63:32] = 0; } RD_MRD @ 0x030;
+    reg { name = "H2C_DBG";
+          field { sw = r; hw = w; desc = "host AR / R and local AW / W / B valid / ready"; } handshakes[18:9] = 0;
+          field { sw = r; hw = w; desc = "W beat"; } wbeat[26:19] = 0;
+          field { sw = r; hw = w; desc = "R beat"; } rbeat[34:27] = 0;
+          field { sw = r; hw = w; desc = "chunk FIFO read pointer"; } cf_rp[41:35] = 0;
+          field { sw = r; hw = w; desc = "chunk FIFO write pointer"; } cf_wp[48:42] = 0;
+          field { sw = r; hw = w; desc = "reads in flight"; } inflight[55:49] = 0;
+          field { sw = r; hw = w; desc = "write side state"; } state[59:56] = 0;
+          field { sw = r; hw = w; desc = "read issuer state"; } istate[63:60] = 0; } H2C_DBG @ 0x038;
+};
+
+//-----------------------------------------------------------------------------
+// BAR0
+//-----------------------------------------------------------------------------
+addrmap bar0 {
+    name = "BAR0";
+    desc = "BAR0 map; top decodes bits [15:12] (the map repeats every 64 KB).";
+    dma         dma         @ 0x0000;
+    ram         ram         @ 0x1000;
+    pcie_snf    pcie_snf    @ 0x2000;
+    axi_snf_slv axi_snf_slv @ 0x4000;
+    axi_snf_mst axi_snf_mst @ 0x6000;
+    msix        msix        @ 0x8000;
+    ddr         ddr         @ 0x9000;
+    pstat       pstat       @ 0xA000;
+};

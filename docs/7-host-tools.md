@@ -88,7 +88,8 @@ sudo ./dma_test <device> <command> [size] [iterations]
 
 | Command               | Description                                       |
 |-----------------------|---------------------------------------------------|
-| `credits`             | TX credits the R-Tile granted per type (P / NP / CPL): init done, infinite or the header / data credits held, TLPs sent before credit init (PCIe status page, BAR0 0xA000 / 0xA008) |
+| `credits`             | TX credits the R-Tile granted per type (P / NP / CPL): init done, infinite or the header / data credits held, TLPs sent before credit init, host reads in flight of the build (CAPS) (PCIe status page, BAR0 0xA000 / 0xA008 / 0xA010) |
+| `rddbg`               | Host read path and H2C debug registers (BAR0 0xA018-0xA038, [2.1.7](2-pcie-bridge/spec.md#217-tx-credits)): slot pointers, `s_sent`, CplD / MRd counters, RX FIFO overflow, H2C state. Also printed by every DMA timeout, before the device is closed (the next open resets the design) |
 | `h2c`, `c2h`, `all`   | Polled transfer (done bit), byte-exact: any size 1-4096, every byte in the range checked and the bytes up to one QW past it must stay untouched |
 | `h2c_irq`, `c2h_irq`  | Transfer completed by MSI-X vector 0, timed       |
 | `irq`                 | Both directions with MSI-X                        |

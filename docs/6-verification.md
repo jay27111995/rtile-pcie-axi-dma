@@ -9,7 +9,7 @@ the dev host.
 | Level | What | Where |
 |-------|------|-------|
 | 1. Unit | one module or model against its own testbench | `tb/run_*.sh` (6.2) |
-| 2. Integration | `top` with the R-Tile and DDR4 models, 33 tests, every DMA width | `tb/run.sh` (6.3) |
+| 2. Integration | `top` with the R-Tile and DDR4 models, 35 tests, every DMA width | `tb/run.sh` (6.3) |
 | 3. Co-simulation | the real host tools against `top` over a socket | `tb/sim_server` (6.5) |
 | 4. Regression | everything plus benchmarks | `tb/run_tests.sh` |
 | 5. Hardware | n-1 checks, then the new feature, on the board | [8.5](8-build-and-bringup.md#85-hardware-checks) |
@@ -24,7 +24,7 @@ cd tb
 ./run_ddr.sh && ./run_ctrl.sh
 ./run_tests.sh
 verilator --lint-only -Wall --unroll-count 256 --top-module top -GDMA_DATA_W=512 \
-    -I../rtl ../rtl/rtile_pkg.sv $(ls ../rtl/*.sv | grep -v rtile_pkg)
+    -I../rtl ../rtl/rtile_pkg.sv ../rtl/bar0_regs_pkg.sv $(ls ../rtl/*.sv | grep -v _pkg)
 ```
 
 ## 6.2 Unit tests
@@ -73,7 +73,7 @@ cd tb
 DMA_W=64 ./run.sh        # 64, 128, 256, 512, 1024
 ```
 
-Runs 33 tests (35 checks: 11 and 13 have two) (`DMA_W=64|128|256|512|1024 ./run.sh`, default 512, sets the
+Runs 35 tests (37 checks: 11 and 13 have two) (`DMA_W=64|128|256|512|1024 ./run.sh`, default 512, sets the
 DMA datapath width, see [3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)):
 1. RAM write/read
 2. RAM multiple addresses
@@ -119,7 +119,19 @@ DMA datapath width, see [3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)):
 33. H2C with reads in flight: host latency 400 + up to 200 cycles,
     completions reordered between tags, 4096 B and 3000 B (unaligned)
     byte-exact; at most min(`MAX_RD`, reads) in flight, `MAX_RD` from CAPS
-    (0xA010)
+    (0xA010); the debug counters (0xA028 / 0xA030) count every MRd the
+    testbench saw and no dropped, data-less or bad-status completion
+34. H2C streaming rate: 4 KB into the local RAM with immediate host
+    completions, cycles from the start write to the MSI-X message; with 8
+    or more reads in flight at most max(4096 / 32, 4096 / (W / 8)) x 1.25
+    + 40 (the RX path takes 32 B per cycle). The v7 engine (one chunk at a
+    time) fails it at 128 / 256 / 512 bits; C2H is timed and printed
+35. C2H rate from DDR4: 64 KB from the DDR4 window to the host,
+    byte-exact with 16 guard bytes, cycles from the start write to the
+    MSI-X message; at most 1.25 x max(1024 lines x 1.5 cycles (one line
+    per afi cycle), 128 MWr x (512 / (W / 8) + 6)) + 300. The v7 engine
+    (66.7 cycles per 512 B at 512 bits) and reads ahead with one pending
+    DDR4 burst (22) fail it; v8: 14.8
 
 Host read model: `TB_CPL_LAT=<cycles>`, `TB_CPL_JIT=<cycles>` and
 `TB_CPL_REORDER=1` delay every host read and let the host send the CplDs
@@ -258,7 +270,9 @@ Feature to test. Details per block in the MAS chapters (2.2.11, 3.2.9,
 |---------|------|-------------|--------|----------|
 | BAR read / write, CplD fields, RCB | - | 1, 2, 6-9, 14, 15 | `dump_debug sim test` | `dump_debug test` |
 | Address decode | - | 18 | - | - |
-| R-Tile RX segments, readyLatency 27 | `run_rx_fifo.sh`, `run_rtile_model.sh` | all | `-segs` | all |
+| R-Tile RX segments, readyLatency 27, drain one segment per cycle | `run_rx_fifo.sh`, `run_rtile_model.sh` | all | `-segs` | all; 0x4D: RX FIFO overflow 0 at 32 reads in flight |
+| Host reads in flight, reordered CplDs, tag reuse | `run_dma_burst_test.sh` (`DMA_RD`) | 33, all with `DMA_RD` / `TB_CPL_*` | `dma_test sim all` (`DMA_RD=32`) | `dma_test ddr` 4 KB - 4 GB - 1, `credits` (CAPS), `rddbg` |
+| H2C streaming rate (v8) | - | 34 | - | `dma_test ddr` throughput (chapter 9) |
 | TX credits | `run_crdt.sh` | 30 | `-txcrdt` | `dma_test credits` |
 | TX backpressure, multi-beat TLPs | `run_rtile_model.sh` | 28, 29 | `-txbp` | - |
 | DMA H2C / C2H, byte-exact, 4 KB, align64, burst_len | `run_dma_burst_test.sh` | 4, 5, 22-28 | `dma_test sim` | `dma_test all` |
@@ -299,6 +313,10 @@ TB_VCD=1 ./run.sh
 gtkwave pcie_axi_tb.vcd
 ```
 
+`TB_VCD_TEST=<n> ./obj_dir/tb_rtile` dumps only test n (a few MB instead
+of the whole run). Time unit: 0.05 ns; both core clock edges and every
+`afi_clk` edge are dumped.
+
 ### 6.8.2 Verbose mode
 
 ```bash
@@ -312,3 +330,28 @@ gtkwave pcie_axi_tb.vcd
 | Simulation hangs | DMA waiting for CplD | Check credit flow in rtile_crdt.sv |
 | Wrong data | Endianness mismatch | Check TLP data byte order |
 | Socket connection refused | sim_server not running | Start sim_server first |
+
+## 6.9 Interface waveforms
+
+The waveforms in the MAS chapters are taken from simulation, not drawn:
+`tb_rtile` dumps one test (`TB_VCD_TEST`), `docs/wave/vcd2wave.py` samples
+the signals of a config just before each rising clock edge and writes
+WaveDrom JSON, the WaveDrom CLI renders the SVG.
+
+```bash
+docs/wave/gen.sh      # simulation (Verilator): VCDs of tests 32 / 33, JSON
+docs/wave/render.sh   # JSON -> SVG (WaveDrom CLI, Node.js)
+```
+
+| Waveform | Config | Shown in |
+|----------|--------|----------|
+| CplD beats to AXI R beats, two tags interleaved | `bridge_cpld_r.cfg.json` (test 33, `DMA_RD=8`) | MAS 2.2.4.4 |
+| DMA H2C chunk sequence (AR ahead, R, AW, W, B) | `dma_h2c_chunk.cfg.json` (test 33) | MAS 3.2.4.1 |
+| DDR4 AFI write (ACT, WR, `afi_wlat`, DQS preamble) | `ddr4_afi_write.cfg.json` (test 32) | 4.3.3 |
+| DDR4 AFI read (RD, `afi_rdata_en_full`, `afi_rdata_valid`) | `ddr4_afi_read.cfg.json` (test 32) | 4.3.3 |
+
+A config names the VCD, the clock, a trigger (n-th sample where a signal
+has a value), the window and the signals (bit, hex, dec, state names, or
+a value computed from several signals, e.g. the DDR4 command from slot 0
+of `afi_cs_n` / `afi_act_n` / A16-A14). Regenerate after an RTL change to
+a block shown; the VCDs (`docs/wave/vcd/`) are not committed.

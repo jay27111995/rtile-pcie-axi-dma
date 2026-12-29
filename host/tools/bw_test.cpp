@@ -8,6 +8,7 @@
 // link (before the lossless RX segment FIFO, 0x18, and the RX credit init
 // fix, 0x19). Re-enabled once co-sim and hardware runs pass.
 //=============================================================================
+#include "bar0_regs.h" // generated: regs/gen_regs.py
 #include "pcie_device.h"
 #include <chrono>
 #include <cstdio>
@@ -17,14 +18,14 @@
 #include <string>
 
 // DMA registers
-#define DMA_CTRL 0x00       // [0]=start, [1]=dir (0=H2C, 1=C2H), [2]=irq_en
-#define DMA_STATUS 0x08     // [0]=busy, [1]=done (read clears)
-#define DMA_HOST_ADDR 0x10  // 64-bit host address
-#define DMA_LOCAL_ADDR 0x18 // local address (RAM below 4 KB)
-#define DMA_LENGTH 0x20     // Transfer length in bytes
+#define DMA_CTRL BAR0_DMA_CTRL // [0]=start, [1]=dir (0=H2C, 1=C2H), [2]=irq_en
+#define DMA_STATUS BAR0_DMA_STATUS         // [0]=busy, [1]=done (read clears)
+#define DMA_HOST_ADDR BAR0_DMA_HOST_ADDR   // 64-bit host address
+#define DMA_LOCAL_ADDR BAR0_DMA_LOCAL_ADDR // local address (RAM below 4 KB)
+#define DMA_LENGTH BAR0_DMA_LENGTH         // Transfer length in bytes
 
 // Memory map
-#define RAM_BASE 0x1000
+#define RAM_BASE BAR0_RAM_BASE
 #define RAM_SIZE 4096
 
 static const uint64_t IOVA = 0x100000000ULL;

@@ -390,7 +390,11 @@ module pcie_axi_bridge
   end
   logic cpl_active;  // a CplD is in progress (its continuation beats follow)
   logic [LMR-1:0] cpl_slot;  // its slot
-  logic [6:0] cpl_q;  // entry of its next QW
+  // entry of its next QW: last beat's entry + its QWs, added on use
+  // (timing: 0x52 failed by 0.028 ns on s_next -> rt_next mux -> add)
+  logic [6:0] cpl_qb;
+  logic [2:0] cpl_qn;
+  wire [6:0] cpl_q = cpl_qb + 7'(cpl_qn);
   // For the next continuation beat (registers, timing): QWs it carries
   // (min(left, 4)) and QWs left after it
   logic [2:0] cpl_cbeat;
@@ -411,6 +415,7 @@ module pcie_axi_bridge
   logic [255:0] cpla_data;
   logic cplw_valid;
   logic [LMR-1:0] cplw_slot;
+  logic [MAX_RD-1:0] cplw_oh;  // cplw_slot one-hot (s_done update)
   logic [2:0] cplw_n;
   logic [255:0] cplw_data;
   logic [1:0] cplw_bsel[NB];  // CplD lane for bank b
@@ -439,10 +444,13 @@ module pcie_axi_bridge
   endfunction
   logic [1:0] rq_cnt;  // beats in the R queue
   logic r_fetch_d;  // a beat was fetched last cycle (data arrives now)
-  wire r_fetch = h_fresh[1] && h_sent && (h_done >= r_need_r) &&
-                 ({1'b0, rq_cnt} + {2'b0, r_fetch_d} < 3'd2);
-  wire r_last = rk == h_lastb;
+  // Room in the R queue at the edge the fetched data arrives: the entries
+  // after this cycle's write (r_fetch_d) and pop. Up to v7 the pop was not
+  // counted and R beats left every other cycle (16 GB/s at 512 bits).
   wire r_pop = m_axi_rvalid && m_axi_rready;
+  wire r_fetch = h_fresh[1] && h_sent && (h_done >= r_need_r) &&
+                 ({1'b0, rq_cnt} + {2'b0, r_fetch_d} - {2'b0, r_pop} < 3'd2);
+  wire r_last = rk == h_lastb;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -454,7 +462,8 @@ module pcie_axi_bridge
       host_mrd_pending <= 1'b0;
       cpl_active <= 0;
       cpl_slot <= '0;
-      cpl_q <= '0;
+      cpl_qb <= '0;
+      cpl_qn <= '0;
       cpl_cbeat <= 0;
       cpl_cleft <= 0;
       cpla_valid <= 0;
@@ -491,7 +500,8 @@ module pcie_axi_bridge
         cpla_q <= cpl_beat_q;
         cpla_n <= cpl_qw_beat;
         cpl_slot <= cpl_beat_slot;
-        cpl_q <= cpl_beat_q + 7'(cpl_qw_beat);
+        cpl_qb <= cpl_beat_q;
+        cpl_qn <= cpl_qw_beat;
         if (rx_cpl_first) begin
           cpl_cbeat  <= cr_fnbeat;
           cpl_cleft  <= cr_fleft2;
@@ -539,10 +549,15 @@ module pcie_axi_bridge
       s_done[a_slot]  <= '0;
     end
     // header beat: the next CplD of this tag starts after this whole one
-    if (rx_cpl_first)
-      for (int i = 0; i < MAX_RD; i++) if (cr_oh[i]) s_next[i] <= rt_next + cr_avail;
-    // stage C: QWs written
-    if (cplw_valid) s_done[cplw_slot] <= s_done[cplw_slot] + 7'(cplw_n);
+    // (each slot adds to its own s_next and checks its own s_sent: no slot
+    // mux or 64-wide OR in the write path, timing 0x52 with 64 slots)
+    for (int i = 0; i < MAX_RD; i++)
+    if (cr_hdr && cr_oh[i] && s_sent[i]) s_next[i] <= s_next[i] + cr_avail;
+    // stage C: QWs written, each slot adds to its own s_done (one-hot
+    // cplw_oh: 0x52 failed by 0.081 ns on the read-add-write through a
+    // 64-way mux)
+    if (cplw_valid)
+      for (int i = 0; i < MAX_RD; i++) if (cplw_oh[i]) s_done[i] <= s_done[i] + 7'(cplw_n);
   end
 
   // Data-only registers without reset (timing: wide; the valid flags are
@@ -550,6 +565,7 @@ module pcie_axi_bridge
   always_ff @(posedge clk) begin
     cpla_data <= cr_data;
     cplw_slot <= cpla_slot;
+    for (int i = 0; i < MAX_RD; i++) cplw_oh[i] <= cpla_slot == LMR'(i);
     cplw_n    <= cpla_n;
     cplw_data <= cpla_data;
     for (int b = 0; b < NB; b++) begin
@@ -582,57 +598,101 @@ module pcie_axi_bridge
     for (int j = 0; j < MQ; j++) r_lbank[j] <= LNB'((int'(rk) * MQ + j) % NB);
   end
 
-  // R queue: fetched beat (RAM output) in, AXI R out. Registers, not a RAM
-  // (timing: 0x3F failed by 0.080 ns from an inferred RAM's output into the
-  // DMA buffer)
-  (* ramstyle = "logic" *) logic [M_DATA_W-1:0] rq_data[2];
-  (* ramstyle = "logic" *) logic rq_last[2];
-  logic rq_wp, rq_rp;
+  // R queue: fetched beat (RAM output) in, AXI R out: an output register
+  // (m_axi_rdata straight from a flop) and a skid register. Registers, not
+  // a RAM (timing: 0x3F failed by 0.080 ns from an inferred RAM's output
+  // into the DMA buffer; 0x52 by 0.054 ns from the 2-entry queue's read
+  // mux into the DMA W queue).
+  logic r_out_v, r_sk_v;
+  logic [M_DATA_W-1:0] r_out_d, r_sk_d;
+  logic r_out_l, r_sk_l;
   logic r_last_d;
   logic [M_DATA_W-1:0] r_beat;
   always_comb begin
     for (int j = 0; j < MQ; j++) r_beat[j*64+:64] = r_q[r_lbank[j]];
   end
+  // out takes the skid entry, else the fetched beat; the skid entry takes
+  // the fetched beat when out stays full (at most 2: r_fetch counts both)
   always_ff @(posedge clk) begin
-    if (r_fetch_d) begin
-      rq_data[rq_wp] <= r_beat;
-      rq_last[rq_wp] <= r_last_d;
+    if (r_pop) begin
+      if (r_sk_v) begin
+        r_out_d <= r_sk_d;
+        r_out_l <= r_sk_l;
+      end else if (r_fetch_d) begin
+        r_out_d <= r_beat;
+        r_out_l <= r_last_d;
+      end
+      if (r_sk_v && r_fetch_d) begin
+        r_sk_d <= r_beat;
+        r_sk_l <= r_last_d;
+      end
+    end else if (r_fetch_d) begin
+      if (!r_out_v) begin
+        r_out_d <= r_beat;
+        r_out_l <= r_last_d;
+      end else begin
+        r_sk_d <= r_beat;
+        r_sk_l <= r_last_d;
+      end
     end
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      rq_cnt <= '0;
-      rq_wp <= 1'b0;
-      rq_rp <= 1'b0;
+      r_out_v  <= 1'b0;
+      r_sk_v   <= 1'b0;
       r_last_d <= 1'b0;
     end else begin
       r_last_d <= r_last;
-      if (r_fetch_d) rq_wp <= !rq_wp;
-      if (r_pop) rq_rp <= !rq_rp;
-      rq_cnt <= rq_cnt + 2'(r_fetch_d) - 2'(r_pop);
+      if (r_pop) begin
+        r_out_v <= r_sk_v || r_fetch_d;
+        r_sk_v  <= r_sk_v && r_fetch_d;
+      end else if (r_fetch_d) begin
+        r_out_v <= 1'b1;
+        r_sk_v  <= r_out_v;
+      end
     end
   end
-  assign m_axi_rvalid = rq_cnt != 2'd0;
-  assign m_axi_rdata  = rq_data[rq_rp];
-  assign m_axi_rlast  = rq_last[rq_rp];
+  assign rq_cnt       = 2'(r_out_v) + 2'(r_sk_v);
+  assign m_axi_rvalid = r_out_v;
+  assign m_axi_rdata  = r_out_d;
+  assign m_axi_rlast  = r_out_l;
   assign m_axi_rresp  = AXI_OKAY;
 
   //=========================================================================
   // Host Memory Write (AXI Master AW+W -> PCIe MWr -> AXI Master B)
   // Supports burst: up to 64 beats buffered, sent as one MWr TLP (512 B)
-  // with DW-exact length and First/Last DW BE from the first/last strobes
+  // with DW-exact length and First/Last DW BE from the first/last strobes.
+  // Two buffers: AW and W fill the fill buffer (f_*); once the TX buffer
+  // (host_mwr_*) is free it is copied there in one cycle and the next
+  // write can start while TX sends this one (v8; up to v7 AW / W waited
+  // for the B of the previous write). B responses follow in order.
   //=========================================================================
+  // TX buffer: the MWr being sent or waiting for TX
   logic [63:0] host_mwr_addr;
   logic [6:0] host_mwr_qws;  // QWs of the write (from awuser, 1..64)
+  logic [63:0] host_mwr_buf[MAXB];  // QWs of the write (512 B)
+  logic [7:0] host_mwr_first_strb;  // strobe of the first QW
+  logic [7:0] host_mwr_last_strb;  // strobe of the last QW
+  logic host_mwr_pending;  // ready to send TLP
+  // Fill buffer: the write being received
+  logic [63:0] f_addr;
+  logic [6:0] f_qws;
+  logic [63:0] f_buf[MAXB];
+  logic [7:0] f_first_strb, f_last_strb;
+  logic f_full;  // all beats received, waiting for the TX buffer
   logic [5:0] host_mwr_off;  // lane of the first QW on the host port
   logic [7:0] host_mwr_lastb;  // beat that holds the last QW
   logic [5:0] host_mwr_lastl;  // its lane
-  logic [63:0] host_mwr_buf[MAXB];  // QWs of the write (512 B)
   logic [7:0] host_mwr_wbeat;  // W beats taken so far
-  logic [7:0] host_mwr_first_strb;  // strobe of the first QW
-  logic [7:0] host_mwr_last_strb;  // strobe of the last QW
   logic host_mwr_aw_rcvd;  // AW received
-  logic host_mwr_pending;  // All beats received, ready to send TLP
+  // Copy fill -> TX buffer; host_mwr_pending rises 2 cycles later, when
+  // mwr_ok_r (registered from host_mwr_qws) belongs to the new write
+  logic mwr_copy_d;
+  wire mwr_copy = f_full && !host_mwr_pending && !mwr_copy_d;
+  wire [1:0] b_pend_n = b_pend + 2'(host_mwr_pending && host_mwr_ready_pulse) -
+                        2'(m_axi_bvalid && m_axi_bready);
+  logic [1:0] b_pend;  // B responses owed (TLP sent, B not yet taken)
+  logic host_mwr_ready_pulse;  // TX sent the MWr of the TX buffer
 
   // Registered handshake signals for AW+W (consistency with AR)
   logic aw_handshake_r;
@@ -684,20 +744,27 @@ module pcie_axi_bridge
   // Index of the W beat on the bus now (the registered copy lags by one;
   // wready is dropped at the beat that carries the last QW)
   logic [7:0] mwr_wbeat_in;
+  // The registered last beat of the write being received
+  wire mwr_fill_done = w_handshake_r && host_mwr_aw_rcvd && !f_full &&
+                       (w_last_r || host_mwr_wbeat == host_mwr_lastb);
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) mwr_wbeat_in <= 0;
-    else if (m_axi_bvalid && m_axi_bready) mwr_wbeat_in <= 0;
+    else if (mwr_fill_done) mwr_wbeat_in <= 0;  // before the next AW is taken
     else if (m_axi_wvalid && m_axi_wready) mwr_wbeat_in <= mwr_wbeat_in + 8'd1;
   end
 
   // Scatter: entry e takes lane (e + off) mod MQ of W beat (e + off) / MQ
   always_ff @(posedge clk) begin
-    if (w_handshake_r && host_mwr_aw_rcvd && !host_mwr_pending)
+    if (w_handshake_r && host_mwr_aw_rcvd && !f_full)
       for (int e = 0; e < MAXB; e++) begin
         logic [7:0] idx;
         idx = 8'(e) + 8'(host_mwr_off);
-        if ((idx >> MLQ) == host_mwr_wbeat) host_mwr_buf[e] <= w_data_r[(idx&8'(MQ-1))*64+:64];
+        if ((idx >> MLQ) == host_mwr_wbeat) f_buf[e] <= w_data_r[(idx&8'(MQ-1))*64+:64];
       end
+    if (mwr_copy) begin
+      host_mwr_buf  <= f_buf;
+      host_mwr_addr <= f_addr;
+    end
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -715,12 +782,18 @@ module pcie_axi_bridge
       host_mwr_wbeat <= 0;
       host_mwr_first_strb <= 0;
       host_mwr_last_strb <= 0;
+      f_qws <= 0;
+      f_first_strb <= 0;
+      f_last_strb <= 0;
+      f_full <= 0;
+      mwr_copy_d <= 0;
+      b_pend <= 0;
     end else begin
       // Accept AW (address phase) - using registered handshake
-      if (aw_handshake_r && !host_mwr_aw_rcvd && !host_mwr_pending) begin
-        host_mwr_addr <= aw_addr_r;
+      if (aw_handshake_r && !host_mwr_aw_rcvd && !f_full) begin
+        f_addr <= aw_addr_r;
         // QW count from awuser (at most 64 = 512 B, one TLP)
-        host_mwr_qws <= mwr_qws_in;
+        f_qws <= mwr_qws_in;
         host_mwr_off <= mwr_off_in;
         host_mwr_lastb <= 8'(mwr_last_in >> MLQ);
         host_mwr_lastl <= 6'(mwr_last_in & 8'(MQ - 1));
@@ -729,43 +802,46 @@ module pcie_axi_bridge
       end
 
       // Deassert awready on handshake
-      if (m_axi_awvalid && m_axi_awready && !host_mwr_aw_rcvd && !host_mwr_pending) begin
+      if (m_axi_awvalid && m_axi_awready && !host_mwr_aw_rcvd && !f_full) begin
         m_axi_awready <= 0;
       end
 
       // Accept W beats - using registered handshake
-      if (w_handshake_r && host_mwr_aw_rcvd && !host_mwr_pending) begin
-        // Data goes to host_mwr_buf in the scatter block below
+      if (w_handshake_r && host_mwr_aw_rcvd && !f_full) begin
+        // Data goes to f_buf in the scatter block above
         host_mwr_wbeat <= host_mwr_wbeat + 8'd1;
-        if (host_mwr_wbeat == 8'd0) host_mwr_first_strb <= w_strb_r[host_mwr_off*8+:8];
-        if (host_mwr_wbeat == host_mwr_lastb) host_mwr_last_strb <= w_strb_r[host_mwr_lastl*8+:8];
-
-        // Check if all beats received
-        if (w_last_r || host_mwr_wbeat == host_mwr_lastb) begin
-          host_mwr_pending <= 1;
-          host_mwr_aw_rcvd <= 0;
-        end
+        if (host_mwr_wbeat == 8'd0) f_first_strb <= w_strb_r[host_mwr_off*8+:8];
+        if (host_mwr_wbeat == host_mwr_lastb) f_last_strb <= w_strb_r[host_mwr_lastl*8+:8];
+      end
+      // All beats received
+      if (mwr_fill_done) begin
+        f_full <= 1;
+        host_mwr_aw_rcvd <= 0;
       end
 
       // Deassert wready when last beat captured
-      if (m_axi_wvalid && m_axi_wready && host_mwr_aw_rcvd && !host_mwr_pending) begin
+      if (m_axi_wvalid && m_axi_wready && host_mwr_aw_rcvd && !f_full) begin
         if (m_axi_wlast || mwr_wbeat_in == host_mwr_lastb) begin
           m_axi_wready <= 0;
         end
       end
 
-      // TX sent the MWr TLP - return B response
-      if (host_mwr_pending && host_mwr_ready_pulse) begin
-        host_mwr_pending <= 0;
-        m_axi_bvalid <= 1;
-      end
-
-      // AXI B handshake complete
-      if (m_axi_bvalid && m_axi_bready) begin
-        m_axi_bvalid  <= 0;
+      // Fill buffer -> TX buffer; the fill buffer takes the next write
+      mwr_copy_d <= mwr_copy;
+      if (mwr_copy) begin
+        host_mwr_qws <= f_qws;
+        host_mwr_first_strb <= f_first_strb;
+        host_mwr_last_strb <= f_last_strb;
+        f_full <= 0;
         m_axi_awready <= 1;
-        m_axi_wready  <= 1;
+        m_axi_wready <= 1;
       end
+      if (mwr_copy_d) host_mwr_pending <= 1;
+
+      // TX sent the MWr TLP - B response owed
+      if (host_mwr_pending && host_mwr_ready_pulse) host_mwr_pending <= 0;
+      b_pend <= b_pend_n;
+      m_axi_bvalid <= b_pend_n != 2'd0;
     end
   end
 
@@ -789,8 +865,7 @@ module pcie_axi_bridge
   tx_state_e tx_state;
 
   // Pulses to signal host memory request consumed by TX (host_mrd_ready_pulse
-  // is declared with the read path)
-  logic host_mwr_ready_pulse;
+  // and host_mwr_ready_pulse are declared with the read and write paths)
 
   // BAR completion info (saved from RX)
   logic [15:0] bar_req_rid;
@@ -882,6 +957,23 @@ module pcie_axi_bridge
   logic [2:0] tx_beat;  // beat being presented (0..3)
   logic [2:0] tx_nbeats;  // beats of the current TLP
   logic tx_is_mwr;  // current TLP is a host MWr (release the buffer at the end)
+  // The next R beat of a BAR read ends its CplD: last QW of its 64 B block
+  // or of the request. A register from values stable since TX_BAR_RD_ADDR
+  // (timing: 0x5A failed by 0.009 ns from the top's R valid through this
+  // compare into tx_state)
+  logic bar_rd_cpl;
+  always_ff @(posedge clk) begin
+    bar_rd_cpl <= bar_req_addr[5:3] == 3'b111 ||
+                  {6'b0, bar_dw_count + 5'd2, 2'b00} >= bar_bytes_remaining;
+  end
+
+  // BAR write response taken last cycle (timing: 0x52 failed by 0.051 ns
+  // from ddr_test's bvalid through the top-level B OR into tx_state)
+  logic bar_b_done;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) bar_b_done <= 1'b0;
+    else bar_b_done <= s_axi_bvalid && s_axi_bready;
+  end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -934,11 +1026,19 @@ module pcie_axi_bridge
 
           // Priority: BAR requests > Host MRd > Host MWr > MSI-X, except that
           // DMA gets the slot right after a BAR request (see dma_turn).
-          if (dma_block_r && dma_tx_pending) begin
-            dma_turn <= 0;
-            if (mrd_go) tx_state <= TX_HOST_MRD;
-            else if (mwr_go) tx_state <= TX_HOST_MWR;
-            else tx_state <= TX_MSIX;
+          // While dma_block_r is set, rx_st_ready is low: no RX beat may be
+          // acted on (it is not taken and would run again later), so a
+          // cycle with nothing to send idles. Up to v8 a dropped
+          // dma_tx_pending fell through to the BAR branches here (and that
+          // path, host_mrd_pending -> s_axi_awaddr, failed by 0.004 ns on
+          // 0x50).
+          if (dma_block_r) begin
+            if (dma_tx_pending) begin
+              dma_turn <= 0;
+              if (mrd_go) tx_state <= TX_HOST_MRD;
+              else if (mwr_go) tx_state <= TX_HOST_MWR;
+              else tx_state <= TX_MSIX;
+            end
           end else if (rx_is_mwr && rx_st_bar == 3'd0) begin
             dma_turn <= dma_tx_pending;
             s_axi_awaddr <= rx_addr[AXI_ADDR_W-1:0];
@@ -997,10 +1097,8 @@ module pcie_axi_bridge
         end
 
         TX_BAR_WR_RESP: begin
-          if (s_axi_bvalid) begin
-            s_axi_bready <= 0;
-            tx_state <= TX_IDLE;
-          end
+          if (s_axi_bvalid) s_axi_bready <= 0;
+          if (bar_b_done) tx_state <= TX_IDLE;
         end
 
         //-------------------------------------------------------------
@@ -1029,9 +1127,8 @@ module pcie_axi_bridge
             bar_req_addr   <= bar_req_addr + 32'd8;
 
             // Send the CplD when this QW is the last of its 64 B block
-            // (RCB) or all requested bytes have been read
-            if (bar_req_addr[5:3] == 3'b111 ||
-                {6'b0, bar_dw_count + 5'd2, 2'b00} >= bar_bytes_remaining) begin
+            // (RCB) or all requested bytes have been read (bar_rd_cpl)
+            if (bar_rd_cpl) begin
               // Send this CplD
               tx_state <= TX_BAR_CPL;
             end else begin

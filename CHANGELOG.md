@@ -1,10 +1,67 @@
 # Changelog
 
-## Unreleased - host reads in flight
+## v8.0 - in progress (engine pipelining; docs tooling)
+
+- H2C streaming: the write side is a planner (pops the chunk, sends its
+  local AW at once, computes the lane shift and per-lane selects) and a
+  streamer (each R beat becomes a W beat; one held beat for a lane shift,
+  at most one tail beat per chunk). No chunk buffer; B responses are
+  counted, the next chunk does not wait for them (MAS 3.2.4).
+- Bridge: R beats leave one per cycle (the R queue counts the pop of the
+  same cycle); up to v7 one every other cycle.
+- Bridge TX arbiter: while `dma_block_r` holds `rx_st_ready` low, TX_IDLE
+  no longer acts on the (untaken) RX beat when the DMA work stopped being
+  sendable; before, the BAR request could run twice (latent, found in the
+  timing path of build 0x50).
+- `tb_rtile` test 34: H2C streaming rate (4 KB, cycles to the MSI-X); the
+  v7 engine fails it. 4 KB H2C at 512 bits: 167 cycles (v7: 232), at the
+  RX path's 32 B per cycle. 36/36 checks at all widths and 1-64 reads.
+- Hardware (Gen4 x16, 16 MB x 10, NUMA-pinned): H2C to DDR4 13210 MB/s
+  with 32 reads (0x58), 14018 MB/s with 64 reads (0x57, Extended Tag);
+  v7: 10062. C2H unchanged at 3150 MB/s. 4 KB H2C 2148 MB/s (9.4.14).
+- 64 reads in flight timing (0x52-0x56): per-slot `s_next` / `s_done`
+  adds with one-hot enables, R output and skid registers instead of the
+  2-entry R queue, BAR write response registered, H2C `wvalid` and
+  last-R-beat flag registered, W queue next values computed before
+  `wready` (appendix A).
+- C2H read-ahead and streaming: the engine sends local reads for up to 4
+  chunks ahead and streams their R beats into host W beats (the H2C
+  streamer with the sides swapped, no chunk buffer); `ddr_axi` takes the
+  next read burst once the previous one's lines are queued (up to 4
+  waiting, 16 lines in flight); the bridge has a fill and a TX buffer for
+  host writes, so the next MWr fills while TX sends one. Simulation, C2H
+  64 KB from DDR4 at 512 bits: 66.7 -> 14.8 cycles per 512 B; 4 KB from
+  the local RAM 279 -> 127 cycles.
+- `tb_rtile` test 35: C2H rate from DDR4 (64 KB, byte-exact, rate bound;
+  the v7 engine fails it). 37/37 checks at all widths and 1-64 reads.
+- Hardware (16 MB x 10, NUMA-pinned): C2H from DDR4 3150 -> 11732 MB/s
+  (0x5B, 64 host reads; 0x5C, 32 reads: 11748), H2C 14061 MB/s. A 32-line
+  response FIFO in registers failed timing (0x59 / 0x5A); 16 lines met.
+- Bridge: the BAR read "CplD ends here" compare is a register
+  (`bar_rd_cpl`, timing 0x5A).
+- Build 0x4F: v7 RTL with the generated register decode, hardware-checked
+  (same as 0x4D).
+- Register map as a single source: `regs/bar0.rdl` (SystemRDL) ->
+  `regs/gen_regs.py` -> `host/lib/bar0_regs.h` (host tools),
+  `rtl/bar0_regs_pkg.sv` (BAR decode in `top`, register decode of the DMA
+  engine, DDR4 block and PCIe status page) and the register tables in the
+  docs; `--check` for stale outputs. No register changes: the RTL decodes
+  the same addresses.
+- Interface waveforms from simulation (`docs/wave`, docs 6.9): CplD to R
+  beats, H2C chunk sequence, DDR4 AFI write / read. `tb_rtile`:
+  `TB_VCD_TEST=<n>` dumps one test, AFI edges are dumped too.
+- Found with them: the bridge returns R beats every other cycle (16 GB/s
+  at 512 bits, MAS 2.2.4.4), and AXI master sniffer entries 254-255 lie
+  outside the BAR window (8.6.1; the host tools now read 254 entries).
+- Docs: design versions v6 / v7 named (chapter 9, appendix A,
+  CHANGELOG), 4 KB per version for v6 / v7 measured (9.4.13), v7 limits
+  table (9.6), roadmap phase 5 (9.7.5).
+
+## v7.0 - unreleased (host reads in flight: H2C 10 GB/s)
 
 **H2C keeps up to `MAX_RD` host reads in flight (in-order read-ahead).
 Build 0x4D (32 reads, 512-bit, timing met): H2C to DDR4 10062 MB/s at 16
-MB, 10105 MB/s at 4 GB - 1 (630 MB/s with one read, 0x41). See [9.4.12](docs/9-performance.md#9412-host-reads-in-flight-builds-0x41--0x42--0x47--0x4d).**
+MB, 10105 MB/s at 4 GB - 1 (630 MB/s with one read, 0x41). See [9.4.12](docs/9-performance.md#9412-design-v7-host-reads-in-flight-builds-0x41-0x4d).**
 
 - Bridge: `MAX_RD` read slots in a ring, MRd tag = slot, CplDs of any tag
   in any order into a banked read buffer, R beats in request order
@@ -40,11 +97,48 @@ MB, 10105 MB/s at 4 GB - 1 (630 MB/s with one read, 0x41). See [9.4.12](docs/9-p
   `run_dma_burst_test.sh`, which takes `DMA_RD=<n>`); shell scripts
   formatted with `shfmt`.
 
-## Unreleased - DDR4 bring-up
+## v6.0 - unreleased (DDR4: own controller, DMA to / from DDR4)
+
+**On-board DDR4 channel 0 (8 GB) through the EMIF hard PHY in PHY-only
+mode with our own controller (build 0x3C: 19.1 GB/s pattern test on the
+FPGA, C2H from DDR4 3135 MB/s); DMA to / from DDR4 up to 4 GB - 1
+byte-exact (0x3E). See [DDR4](docs/4-ddr4/spec.md) and
+[9.4.11](docs/9-performance.md#9411-design-v6-ddr4-controller-build-0x3c).**
+
+### DDR4 controller (builds 0x39-0x3C)
+- `rtl/ddr4_ctrl.sv` (afi_clk): in-order 64 B line requests, open-page
+  policy per bank (16), one command per afi cycle, a down-counter per
+  timing rule (tRCD, tRP, tRAS, tRC, tRTP, write recovery, tRRD_S/L,
+  tCCD_S/L, tWTR_S/L, tRTW, tFAW, tRFC), up to 24 reads in flight,
+  refresh every 7.5 us with priority.
+- `ddr_test`: the bring-up sequencer replaced by a job engine and a
+  request mux (BAR job first, DMA port otherwise).
+- `tb/ddr4_model.h`: tRRD / tFAW / tCCD / tWTR / tRTW checks, mutation-
+  tested; `run_ctrl.sh`: controller random traffic at afi_wlat 1 / 2 / 3.
+- Build 0x3C: ddr test 8 GB x 3 seeds 0 errors at 19100 / 19150 MB/s
+  (was 753 / 565); C2H from DDR4 3135 MB/s (was 512), H2C to DDR4 628
+  MB/s (one host read outstanding).
+- Kernel 7.0 hosts: root port `power/control` on before the remove step
+  (8.4).
+
+### Sniffer fixes, large DMA (builds 0x3D-0x3E)
+- Sniffers: event queues, capture on the handshake, PCIe depth 124; each
+  TLP and each AXI AW / W / B recorded once, `lost` counted.
+- `bw_test` re-enabled: 1 M back-to-back BAR writes and reads without a
+  hang. Timing: `axi_ram` write port registered, sniffer queue enables
+  from registers only, TX adapter `not_full` register (0x3E met).
+- `dma_test ddr`: buffer B at IOVA 0x4_0000_0000, DDR offset + size past
+  8 GB refused. Hardware (0x3E): 256 MB, 1 GB, 4 GB - 1 at DDR 0 and
+  ending at the top of the 8 GB byte-exact; H2C 655-658 MB/s, C2H 3139
+  MB/s at every size.
+- Docs: numbered chapters with spec + MAS per block, Mermaid diagrams,
+  throughput charts from a CSV, `AGENTS.md` / `CLAUDE.md`.
+
+### DDR4 bring-up (builds 0x32-0x37)
 
 **On-board DDR4 channel 0 (8 GB) reached through the EMIF hard PHY in
 PHY-only mode; calibration and all 8 GB hardware-verified on build 0x32
-(512-bit, timing met). See [DDR4](docs/4-ddr4/spec.md).**
+(512-bit, timing met).**
 
 - `rtl/ddr_test.sv`: BAR0 0x9000 test block. Fixed command sequence per
   64 B burst (ACT, RD / WR, PRE) on the AFI, refresh every 7.5 us,

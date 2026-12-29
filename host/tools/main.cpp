@@ -1,3 +1,4 @@
+#include "bar0_regs.h" // generated: regs/gen_regs.py
 #include "pcie_device.h"
 #include <cstdio>
 #include <cstring>
@@ -5,14 +6,14 @@
 #include <unistd.h>
 
 // Memory map (BAR0)
-#define RAM_BASE 0x1000 // 4KB RAM
+#define RAM_BASE BAR0_RAM_BASE // 4KB RAM
 
 // DMA registers
-#define DMA_CTRL 0x00       // [0]=start, [1]=dir, [2]=irq_en
-#define DMA_STATUS 0x08     // [0]=busy, [1]=done
-#define DMA_HOST_ADDR 0x10  // 64-bit host address
-#define DMA_LOCAL_ADDR 0x18 // 32-bit local (RAM) address
-#define DMA_LENGTH 0x20     // Transfer length
+#define DMA_CTRL BAR0_DMA_CTRL             // [0]=start, [1]=dir, [2]=irq_en
+#define DMA_STATUS BAR0_DMA_STATUS         // [0]=busy, [1]=done
+#define DMA_HOST_ADDR BAR0_DMA_HOST_ADDR   // 64-bit host address
+#define DMA_LOCAL_ADDR BAR0_DMA_LOCAL_ADDR // 32-bit local (RAM) address
+#define DMA_LENGTH BAR0_DMA_LENGTH         // Transfer length
 
 static int run(int argc, char *argv[]) {
   if (argc < 2) {

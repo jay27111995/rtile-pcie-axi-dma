@@ -290,17 +290,17 @@ module ddr_test #(
       if (wr_pend) begin
         if (!busy) begin
           case (wa)
-            12'h008: begin
+            12'(bar0_regs_pkg::DDR_CMD): begin
               if (wd[2:0] >= CMD_WR && wd[2:0] <= CMD_TEST_RD) begin
                 p_cmd <= wd[2:0];
                 req_t <= !req_t;
               end
             end
-            12'h010: p_addr <= wd[27:0];
-            12'h018: p_count <= wd[31:0];
-            12'h020: p_start <= wd[31:0];
-            12'h028: p_seed <= wd;
-            default: if (wa[11:6] == 6'h04) p_wbuf[wa[5:3]] <= wd;  // 0x100
+            12'(bar0_regs_pkg::DDR_ADDR): p_addr <= wd[27:0];
+            12'(bar0_regs_pkg::DDR_COUNT): p_count <= wd[31:0];
+            12'(bar0_regs_pkg::DDR_START): p_start <= wd[31:0];
+            12'(bar0_regs_pkg::DDR_SEED): p_seed <= wd;
+            default: if (wa[11:6] == 6'(bar0_regs_pkg::DDR_WBUF_BASE >> 6)) p_wbuf[wa[5:3]] <= wd;
           endcase
         end
         s_axi_bvalid <= 1'b1;
@@ -334,7 +334,7 @@ module ddr_test #(
       end
       if (rd_pend) begin
         case (ra)
-          12'h000:
+          12'(bar0_regs_pkg::DDR_STATUS):
           s_axi_rdata <= {
             42'b0,
             q_wlat,
@@ -345,24 +345,24 @@ module ddr_test #(
             1'b0,
             st_sync[6:0]
           };
-          12'h008: s_axi_rdata <= {61'b0, p_cmd};
-          12'h010: s_axi_rdata <= {36'b0, p_addr};
-          12'h018: s_axi_rdata <= {32'b0, p_count};
-          12'h020: s_axi_rdata <= {32'b0, p_start};
-          12'h028: s_axi_rdata <= p_seed;
-          12'h030: s_axi_rdata <= {32'b0, q_errcnt};
-          12'h038: s_axi_rdata <= {32'b0, q_erridx};
-          12'h040: s_axi_rdata <= {16'b0, q_wrcyc};
-          12'h048: s_axi_rdata <= {16'b0, q_rdcyc};
-          12'h050: s_axi_rdata <= {40'b0, afi_freq};
-          12'h058: s_axi_rdata <= {32'b0, q_refcnt};
-          12'h060: s_axi_rdata <= {32'b0, q_portwr};
-          12'h068: s_axi_rdata <= {32'b0, q_portrd};
+          12'(bar0_regs_pkg::DDR_CMD): s_axi_rdata <= {61'b0, p_cmd};
+          12'(bar0_regs_pkg::DDR_ADDR): s_axi_rdata <= {36'b0, p_addr};
+          12'(bar0_regs_pkg::DDR_COUNT): s_axi_rdata <= {32'b0, p_count};
+          12'(bar0_regs_pkg::DDR_START): s_axi_rdata <= {32'b0, p_start};
+          12'(bar0_regs_pkg::DDR_SEED): s_axi_rdata <= p_seed;
+          12'(bar0_regs_pkg::DDR_ERRCNT): s_axi_rdata <= {32'b0, q_errcnt};
+          12'(bar0_regs_pkg::DDR_ERRIDX): s_axi_rdata <= {32'b0, q_erridx};
+          12'(bar0_regs_pkg::DDR_WRCYC): s_axi_rdata <= {16'b0, q_wrcyc};
+          12'(bar0_regs_pkg::DDR_RDCYC): s_axi_rdata <= {16'b0, q_rdcyc};
+          12'(bar0_regs_pkg::DDR_AFIFREQ): s_axi_rdata <= {40'b0, afi_freq};
+          12'(bar0_regs_pkg::DDR_REFCNT): s_axi_rdata <= {32'b0, q_refcnt};
+          12'(bar0_regs_pkg::DDR_PORTWR): s_axi_rdata <= {32'b0, q_portwr};
+          12'(bar0_regs_pkg::DDR_PORTRD): s_axi_rdata <= {32'b0, q_portrd};
           default: begin
             case (ra[11:6])
-              6'h04:   s_axi_rdata <= p_wbuf[ra[5:3]];
-              6'h05:   s_axi_rdata <= q_rbuf[ra[5:3]*64+:64];
-              6'h06:   s_axi_rdata <= q_ebuf[ra[5:3]*64+:64];
+              6'(bar0_regs_pkg::DDR_WBUF_BASE >> 6): s_axi_rdata <= p_wbuf[ra[5:3]];
+              6'(bar0_regs_pkg::DDR_RBUF_BASE >> 6): s_axi_rdata <= q_rbuf[ra[5:3]*64+:64];
+              6'(bar0_regs_pkg::DDR_EBUF_BASE >> 6): s_axi_rdata <= q_ebuf[ra[5:3]*64+:64];
               default: s_axi_rdata <= '0;
             endcase
           end

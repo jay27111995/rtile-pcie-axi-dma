@@ -1,0 +1,51 @@
+{
+ "signal": [
+  {
+   "name": "clk",
+   "wave": "p....................."
+  },
+  {
+   "name": "command (slot 0) bg.ba",
+   "wave": "z.=z...=z.............",
+   "data": [
+    "ACT 0.0",
+    "WR 0.0"
+   ]
+  },
+  {
+   "name": "afi_wlat",
+   "wave": "=.....................",
+   "data": [
+    "3"
+   ]
+  },
+  {
+   "name": "afi_dqs_burst (slots)",
+   "wave": "=........===..........",
+   "data": [
+    "0",
+    "8",
+    "f",
+    "0"
+   ]
+  },
+  {
+   "name": "afi_wdata_valid (slots)",
+   "wave": "=.........==..........",
+   "data": [
+    "0",
+    "f",
+    "0"
+   ]
+  }
+ ],
+ "config": {
+  "hscale": 2
+ },
+ "head": {
+  "text": "DDR4 AFI: writes (tb_rtile test 32, H2C to DDR4, DDR4 model), afi_clk 333 MHz"
+ },
+ "foot": {
+  "text": "4.3.3: command in slot 0; write data afi_wlat afi_clk cycles after WR, afi_dqs_burst one cycle earlier; one BL8 burst per afi_clk"
+ }
+}

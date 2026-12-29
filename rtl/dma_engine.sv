@@ -204,14 +204,14 @@ module dma_engine
 
       if (s_axi_awvalid && s_axi_wvalid && s_axi_awready) begin
         case (s_axi_awaddr[7:0])
-          8'h00: ctrl_reg <= s_axi_wdata[31:0];
-          8'h10: host_addr <= s_axi_wdata;
-          8'h18: local_addr <= s_axi_wdata[33:0];
-          8'h20: length_reg <= s_axi_wdata[31:0];
-          8'h28:
+          8'(bar0_regs_pkg::DMA_CTRL): ctrl_reg <= s_axi_wdata[31:0];
+          8'(bar0_regs_pkg::DMA_HOST_ADDR): host_addr <= s_axi_wdata;
+          8'(bar0_regs_pkg::DMA_LOCAL_ADDR): local_addr <= s_axi_wdata[33:0];
+          8'(bar0_regs_pkg::DMA_LENGTH): length_reg <= s_axi_wdata[31:0];
+          8'(bar0_regs_pkg::DMA_BURST_LEN):
           burst_len_reg <= (s_axi_wdata[7:0] == 0) ? 8'd1 :
                                             (s_axi_wdata[7:0] > 64) ? 8'd64 : s_axi_wdata[7:0];
-          8'h30: wb_addr <= s_axi_wdata;
+          8'(bar0_regs_pkg::DMA_WB_ADDR): wb_addr <= s_axi_wdata;
           default: ;
         endcase
         s_axi_awready <= 0;
@@ -237,14 +237,14 @@ module dma_engine
     end else begin
       if (s_axi_arvalid && s_axi_arready) begin
         case (s_axi_araddr[7:0])
-          8'h00:   s_axi_rdata <= {32'b0, ctrl_reg};
-          8'h08:   s_axi_rdata <= {32'b0, status_reg};
-          8'h10:   s_axi_rdata <= host_addr;
-          8'h18:   s_axi_rdata <= {30'b0, local_addr};
-          8'h20:   s_axi_rdata <= {32'b0, length_reg};
-          8'h28:   s_axi_rdata <= {56'b0, burst_len_reg};
-          8'h30:   s_axi_rdata <= wb_addr;
-          8'h38:   s_axi_rdata <= {32'b0, wb_seq};
+          8'(bar0_regs_pkg::DMA_CTRL): s_axi_rdata <= {32'b0, ctrl_reg};
+          8'(bar0_regs_pkg::DMA_STATUS): s_axi_rdata <= {32'b0, status_reg};
+          8'(bar0_regs_pkg::DMA_HOST_ADDR): s_axi_rdata <= host_addr;
+          8'(bar0_regs_pkg::DMA_LOCAL_ADDR): s_axi_rdata <= {30'b0, local_addr};
+          8'(bar0_regs_pkg::DMA_LENGTH): s_axi_rdata <= {32'b0, length_reg};
+          8'(bar0_regs_pkg::DMA_BURST_LEN): s_axi_rdata <= {56'b0, burst_len_reg};
+          8'(bar0_regs_pkg::DMA_WB_ADDR): s_axi_rdata <= wb_addr;
+          8'(bar0_regs_pkg::DMA_WB_SEQ): s_axi_rdata <= {32'b0, wb_seq};
           default: s_axi_rdata <= 64'hDEAD_DEAD;
         endcase
         s_axi_arready <= 0;
@@ -505,8 +505,8 @@ endmodule
 // A chunk is n QWs (1..64) at host QW address H and local QW address L
 // (H and L may sit in different lanes of a beat). Each side's burst starts
 // at its own address: lane j of beat k holds chunk QW p = k*Q + j - off,
-// off = (QW address) mod Q of that side. The engines keep the chunk in a
-// 64-entry QW buffer indexed by p:
+// off = (QW address) mod Q of that side. C2H keeps the chunk in a
+// 64-entry QW buffer indexed by p (H2C streams since v8, MAS 3.2.4):
 //   scatter (AXI R beats -> buffer): entry p takes lane (p + off) mod Q of
 //     beat (p + off) / Q, a fixed lane per entry for the whole burst
 //   gather (buffer -> AXI W beats): lane j of beat k reads entry
@@ -522,9 +522,9 @@ endmodule
 //=============================================================================
 // H2C Engine: Host → FPGA
 // A read issuer sends one host read burst (one MRd) per chunk, up to MAX_RD
-// ahead; the write side takes the chunks in order, receives each one's R
-// beats and writes them as one local burst with strobes on the transfer's
-// first and last QW.
+// ahead; the write side takes the chunks in order, sends each one's local
+// write request at once and turns its R beats into W beats as they arrive
+// (v8 streaming), strobes on the transfer's first and last QW.
 //=============================================================================
 module dma_h2c
   import rtile_pkg::*;
@@ -587,14 +587,8 @@ module dma_h2c
       $error("dma_h2c: MAX_RD must be a power of 2, 1..64");
   end
 
-  // Chunk buffer stored source-aligned: QW q = (chunk QW) + (source lane
-  // offset) is bank q mod Q, row q / Q, so a source beat is one row
-  localparam int NR = (Q == 1) ? 64 : 64 / Q + 1;  // rows
-  localparam int LNR = $clog2(NR);
-  localparam int LQS = (LQ > 0) ? LQ : 1;  // width of a bank index
-  logic [63:0] bmem[Q][NR];
-
   // Lane of a QW address and beats - 1 of a burst of n QWs starting there
+  localparam int LQS = (LQ > 0) ? LQ : 1;  // width of a lane index
   function automatic logic [5:0] lane_of(input logic [63:0] a);
     return 6'((a >> 3) & (64'(Q) - 64'd1));
   endfunction
@@ -609,12 +603,7 @@ module dma_h2c
   // Write-side state (declared first: the issuer waits for DONE_STATE)
   typedef enum logic [3:0] {
     IDLE,
-    W_POP,
-    W_PLAN,
-    RD_DATA,
-    WR_ADDR,
-    WR_DATA,
-    WR_RESP,
+    RUN,
     DONE_STATE
   } state_e;
 
@@ -739,191 +728,274 @@ module dma_h2c
   end
 
   //===========================================================================
-  // Write side: per chunk from the FIFO, receive its R beats into the
-  // chunk buffer, then one local write burst with strobes on the
-  // transfer's first and last QW
+  // Write side (v8): streaming, no chunk buffer.
+  // The planner takes the chunks from the FIFO in the order the reads were
+  // issued, sends each chunk's local AW at once and hands a descriptor to
+  // the streamer (2-entry queue). The streamer turns every R beat into a W
+  // beat: with the lane shift d = host lane - local lane, local beat w lane
+  // j holds host position w*Q + j + d, i.e. lane (j + e) mod Q of the beat
+  // just received (B) or of the one before it (A), e = d for d > 0 (the W
+  // beat lags one R beat) and e = d + Q otherwise. A chunk ends with at
+  // most one extra W beat (tail, B = 0). B responses are counted, not
+  // waited for (docs/3-dma-engine/mas.md 3.2.4).
   //===========================================================================
+  localparam int WQD = 4;  // W queue depth (shift register: head = register)
+  typedef struct packed {
+    logic [6:0] chunk;  // QWs
+    logic [5:0] off_l;  // local lane of the first QW
+    logic [7:0] nb_h;  // host beats - 1
+    logic [7:0] nb_l;  // local beats - 1
+    logic last;  // last chunk of the transfer
+    logic first;  // first chunk of the transfer
+    logic lag;  // d > 0: W beat w follows R beat w + 1
+    logic tail;  // one W beat after the last R beat
+    logic [Q-1:0] selb;  // lane j takes the newest beat (B), else A
+    logic [Q-1:0][LQS-1:0] idx;  // lane of A / B for lane j
+  } desc_t;
+
+  // Planner
+  typedef enum logic [2:0] {
+    P_IDLE,
+    P_POP,
+    P_PLAN,
+    P_AW,
+    P_END
+  } pstate_e;
+  pstate_e pstate;
   logic [33:0] cur_local;  // 8-byte aligned
-  logic [6:0] chunk;  // QWs in this chunk
-  logic last_chunk;  // this chunk ends the transfer
   logic [7:0] first_strb, last_strb;
-  logic first_pending;
-  logic [5:0] off_h, off_l;  // QW lane of the first QW, host / local side
-  logic [7:0] rbeat, wbeat;  // beat counters
-  logic [7:0] nb_h, nb_l;  // beats of the host / local burst - 1
-  logic signed [9:0] gp[Q];  // gather: chunk QW of each lane of the next beat
-  // Gather: lane j reads bank rsel[j]; bank b is read at row brow[b]
-  // (beat + bofs[b], bofs in -1..1); set once per burst (timing)
-  logic [LQS-1:0] rsel[Q];
-  logic signed [LNR+1:0] brow[Q];
-  logic signed [1:0] bofs[Q];
-  logic [63:0] bank_out[Q];
+  logic p_first;  // the next chunk is the first of the transfer
+  logic [6:0] p_chunk;
+  logic [5:0] p_off_h, p_off_l;
+  logic [7:0] p_nb_h;
+  logic p_last;
+  logic [LMR+1:0] bcnt;  // local writes whose B is outstanding
 
-  assign busy = (state != IDLE) && (state != DONE_STATE);
-  assign done = (state == DONE_STATE);
-  assign cf_pop = state == W_POP && !cf_empty;
-  assign rd_chunk_done = state == RD_DATA && m_host_rvalid && m_host_rready &&
-                         (m_host_rlast || rbeat == nb_h);
+  // Descriptor queue (registers, 2 entries)
+  desc_t df[2];
+  logic df_wp, df_rp;
+  logic [1:0] df_cnt;
+  logic df_push;  // planner pushes in P_PLAN
+  desc_t df_in;
 
-  // Gather: local W beat from the buffer at gp
-  logic [  DW-1:0] g_data;
+  // Streamer
+  desc_t s;  // current chunk
+  logic s_act;  // a chunk is being streamed
+  logic s_tail;  // its R beats are in, the tail beat is still to be written
+  logic [7:0] rcnt, wcnt;  // R beats received, W beats produced
+  logic [DW-1:0] a_beat;  // previous R beat
+  logic signed [9:0] gp[Q];  // chunk QW of lane j in the next W beat
+
+  // W queue
+  logic [DW-1:0] wq_d[WQD];
+  logic [DW/8-1:0] wq_s[WQD];
+  logic wq_l[WQD];
+  logic [2:0] wq_cnt;
+  logic wq_v;  // wq_cnt != 0, a register (wvalid)
+  logic r_lastb;  // the next R beat is the chunk's last: rcnt == s.nb_h
+  wire wfire = m_local_wvalid && m_local_wready;
+
+  assign busy = state == RUN;
+  assign done = state == DONE_STATE;
+  assign cf_pop = pstate == P_POP && !cf_empty && df_cnt < 2'd2;
+
+  // R: taken while a chunk streams and the W queue has room for its beat
+  // (registers only: rready reaches the bridge's R fetch). r_lastb is a
+  // register, so rvalid reaches s_load through one AND (timing: 0x56 failed
+  // by 0.030 ns from the bridge's r_out_v through the rcnt compare into s)
+  assign m_host_rready = s_act && !s_tail && wq_cnt <= 3'(WQD - 2);
+  wire rfire = m_host_rvalid && m_host_rready;
+  wire r_end = rfire && r_lastb;  // last R beat of the chunk
+  assign rd_chunk_done = r_end;
+  // A W beat this cycle: from an R beat (not the first one when lagging),
+  // or the tail beat
+  wire em_tail = s_act && s_tail && wq_cnt <= 3'(WQD - 1);
+  wire emit = (rfire && !(s.lag && rcnt == 8'd0)) || em_tail;
+  wire s_end = (r_end && !s.tail) || em_tail;  // chunk done
+  wire s_load = (!s_act || s_end) && df_cnt != 2'd0;
+
+  // Gather and strobes of the emitted W beat
+  logic [DW-1:0] g_data;
   logic [DW/8-1:0] g_strb;
   always_comb begin
-    for (int b = 0; b < Q; b++) bank_out[b] = bmem[b][brow[b][LNR-1:0]];
     for (int j = 0; j < Q; j++) begin
-      logic signed [9:0] p;
-      p = gp[j];
-      g_data[j*64+:64] = bank_out[rsel[j]];
-      g_strb[j*8+:8] = (p >= 0 && p < 10'(chunk)) ?
-          dma_beat_strb(first_pending, last_chunk, p[6:0], chunk, first_strb, last_strb) : 8'h00;
+      logic [63:0] bq, aq;
+      bq = em_tail ? 64'b0 : m_host_rdata[int'(s.idx[j])*64+:64];
+      aq = a_beat[int'(s.idx[j])*64+:64];
+      g_data[j*64+:64] = s.selb[j] ? bq : aq;
+      g_strb[j*8+:8] = (gp[j] >= 0 && gp[j] < 10'(s.chunk)) ?
+          dma_beat_strb(s.first, s.last, gp[j][6:0], s.chunk, first_strb, last_strb) : 8'h00;
     end
   end
 
-  // Bank rows: no reset (timing: brow is the block RAM read address; a
-  // reset there fans out to every RAM port). Loaded before the first gather.
-  wire brow_load = rd_chunk_done;
-  wire brow_inc = (state == WR_ADDR && m_local_awvalid && m_local_awready) ||
-                  (state == WR_DATA && m_local_wvalid && m_local_wready && !m_local_wlast);
+  // Planner: descriptor of the popped chunk (P_PLAN)
+  always_comb begin
+    int d, e;
+    df_in.chunk = p_chunk;
+    df_in.off_l = p_off_l;
+    df_in.nb_h = p_nb_h;
+    df_in.nb_l = nbeats_m1(p_off_l, p_chunk);
+    df_in.last = p_last;
+    df_in.first = p_first;
+    d = int'(p_off_h) - int'(p_off_l);
+    df_in.lag = d > 0;
+    e = (d > 0) ? d : d + Q;
+    df_in.tail = (d > 0) ? (df_in.nb_l == p_nb_h) : (df_in.nb_l == p_nb_h + 8'd1);
+    for (int j = 0; j < Q; j++) begin
+      df_in.selb[j] = (j + e) >= Q;
+      df_in.idx[j]  = LQS'((j + e) % Q);
+    end
+  end
+  assign df_push = pstate == P_PLAN;
+
   always_ff @(posedge clk) begin
-    for (int b = 0; b < Q; b++)
-    if (brow_load) brow[b] <= (LNR + 2)'(bofs[b]);
-    else if (brow_inc) brow[b] <= brow[b] + 1'b1;
+    if (df_push) df[df_wp] <= df_in;
+    if (s_load) s <= df[df_rp];
+    if (rfire) a_beat <= m_host_rdata;
   end
 
-  // Scatter: host R beat rbeat into the buffer
+  // W queue (shift register): out of entry 0, in at the first free entry.
+  // Next value with and without a pop computed from registers, wfire (the
+  // sink's wready) only picks between them (timing: 0x54 failed by 0.002 ns
+  // from the local RAM arbiter's arb_owner through wready into wq_d)
   always_ff @(posedge clk) begin
-    if (state == RD_DATA && m_host_rvalid && m_host_rready)
-      for (int j = 0; j < Q; j++) bmem[j][rbeat[LNR-1:0]] <= m_host_rdata[j*64+:64];
+    for (int i = 0; i < WQD; i++) begin
+      logic ld_pop, ld_stay;
+      logic [DW-1:0] d_pop, d_stay;
+      logic [DW/8-1:0] s_pop, s_stay;
+      logic l_pop, l_stay;
+      ld_pop  = emit && 3'(i) == wq_cnt - 3'd1;
+      ld_stay = emit && 3'(i) == wq_cnt;
+      d_pop   = ld_pop ? g_data : wq_d[(i<WQD-1)?i+1 : i];
+      s_pop   = ld_pop ? g_strb : wq_s[(i<WQD-1)?i+1 : i];
+      l_pop   = ld_pop ? (wcnt == s.nb_l) : wq_l[(i<WQD-1)?i+1 : i];
+      d_stay  = ld_stay ? g_data : wq_d[i];
+      s_stay  = ld_stay ? g_strb : wq_s[i];
+      l_stay  = ld_stay ? (wcnt == s.nb_l) : wq_l[i];
+      wq_d[i] <= wfire ? d_pop : d_stay;
+      wq_s[i] <= wfire ? s_pop : s_stay;
+      wq_l[i] <= wfire ? l_pop : l_stay;
+    end
   end
+  // wvalid from a register (timing: 0x56 failed by 0.028 ns from wq_cnt
+  // through the DDR4 port's w_fire into ddr_axi's state)
+  assign m_local_wvalid = wq_v;
+  assign m_local_wdata  = wq_d[0];
+  assign m_local_wstrb  = wq_s[0];
+  assign m_local_wlast  = wq_l[0];
+  assign m_local_bready = 1'b1;
+  wire bfire = m_local_bvalid && m_local_bready;
+  wire aw_fire = m_local_awvalid && m_local_awready;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       state <= IDLE;
+      pstate <= P_IDLE;
       cur_local <= 0;
-      chunk <= 0;
-      last_chunk <= 0;
       first_strb <= 0;
       last_strb <= 0;
-      first_pending <= 0;
-      off_h <= 0;
-      off_l <= 0;
-      rbeat <= 0;
-      wbeat <= 0;
-      nb_h <= 0;
-      nb_l <= 0;
+      p_first <= 0;
+      p_chunk <= 0;
+      p_off_h <= 0;
+      p_off_l <= 0;
+      p_nb_h <= 0;
+      p_last <= 0;
+      bcnt <= 0;
       cf_rp <= 0;
+      df_wp <= 0;
+      df_rp <= 0;
+      df_cnt <= 0;
+      s_act <= 0;
+      s_tail <= 0;
+      rcnt <= 0;
+      wcnt <= 0;
+      wq_cnt <= 0;
+      wq_v <= 0;
+      r_lastb <= 0;
       for (int j = 0; j < Q; j++) gp[j] <= 10'(j);
-      for (int b = 0; b < Q; b++) begin
-        rsel[b] <= LQS'(b);
-        bofs[b] <= '0;
-      end
-      m_host_rready   <= 0;
       m_local_awaddr  <= 0;
       m_local_awlen   <= 0;
       m_local_awvalid <= 0;
-      m_local_wdata   <= 0;
-      m_local_wstrb   <= 0;
-      m_local_wlast   <= 0;
-      m_local_wvalid  <= 0;
-      m_local_bready  <= 0;
     end else begin
-      case (state)
-        IDLE: begin
+      bcnt   <= bcnt + (LMR + 2)'(aw_fire) - (LMR + 2)'(bfire);
+      wq_cnt <= wq_cnt + 3'(emit) - 3'(wfire);
+      wq_v   <= wq_cnt + 3'(emit) - 3'(wfire) != 3'd0;
+      df_cnt <= df_cnt + 2'(df_push) - 2'(s_load);
+      if (df_push) df_wp <= !df_wp;
+      if (s_load) df_rp <= !df_rp;
+
+      // Planner
+      case (pstate)
+        P_IDLE: begin
           if (start && length > 0) begin
             cur_local <= {local_addr[33:3], 3'b0};
             first_strb <= 8'hFF << host_addr[2:0];
             last_strb <= (end_off == 3'd0) ? 8'hFF : (8'hFF >> (4'd8 - {1'b0, end_off}));
-            first_pending <= 1;
-            state <= W_POP;
+            p_first <= 1;
+            pstate <= P_POP;
           end
         end
-
-        W_POP: begin
-          // Next chunk, in the order the reads were issued
-          if (!cf_empty) begin
-            {chunk, off_h, nb_h, last_chunk} <= cf[cf_ri];
+        P_POP: begin
+          if (cf_pop) begin
+            {p_chunk, p_off_h, p_nb_h, p_last} <= cf[cf_ri];
             cf_rp <= cf_rp + 1'b1;
-            off_l <= lane_of({30'b0, cur_local});
-            rbeat <= 0;
-            state <= W_PLAN;
+            p_off_l <= lane_of({30'b0, cur_local});
+            pstate <= P_PLAN;
           end
         end
-
-        W_PLAN: begin
-          // Local burst and gather tables, d = source lane offset -
-          // destination lane offset: lane j reads bank (j + d) mod Q; bank b
-          // is read by lane jb = (b - d) mod Q at row beat + floor((jb + d) / Q)
-          nb_l <= nbeats_m1(off_l, chunk);
-          for (int j = 0; j < Q; j++)
-          rsel[j] <= LQS'((j + int'(off_h) - int'(off_l) + Q) & (Q - 1));
-          for (int b = 0; b < Q; b++) begin
-            int jb, tt;
-            jb = (b - int'(off_h) + int'(off_l) + Q) & (Q - 1);
-            tt = jb + int'(off_h) - int'(off_l);
-            bofs[b] <= (tt < 0) ? -2'sd1 : (tt >= Q) ? 2'sd1 : 2'sd0;
-          end
-          m_host_rready <= 1;
-          state <= RD_DATA;
-        end
-
-        RD_DATA: begin
-          if (m_host_rvalid && m_host_rready) begin
-            // Data goes to the buffer in the scatter block above
-            rbeat <= rbeat + 8'd1;
-            if (m_host_rlast || rbeat == nb_h) begin
-              m_host_rready <= 0;
-              for (int j = 0; j < Q; j++) gp[j] <= 10'(j) - 10'(off_l);
-              state <= WR_ADDR;
-            end
-          end
-        end
-
-        WR_ADDR: begin
-          m_local_awaddr  <= cur_local;
-          m_local_awlen   <= nb_l;
+        P_PLAN: begin
+          // descriptor pushed (df_push); the chunk's local write request
+          m_local_awaddr <= cur_local;
+          m_local_awlen <= df_in.nb_l;
           m_local_awvalid <= 1;
-          if (m_local_awvalid && m_local_awready) begin
+          cur_local <= cur_local + {24'b0, p_chunk, 3'b000};
+          p_first <= 0;
+          pstate <= P_AW;
+        end
+        P_AW: begin
+          if (aw_fire) begin
             m_local_awvalid <= 0;
-            m_local_wdata   <= g_data;
-            m_local_wstrb   <= g_strb;
-            m_local_wvalid  <= 1;
-            m_local_wlast   <= (nb_l == 8'd0);
-            for (int j = 0; j < Q; j++) gp[j] <= gp[j] + 10'(Q);
-            wbeat <= 8'd1;
-            state <= WR_DATA;
+            pstate <= p_last ? P_END : P_POP;
           end
         end
-
-        WR_DATA: begin
-          if (m_local_wvalid && m_local_wready) begin
-            first_pending <= 0;
-            if (m_local_wlast) begin
-              m_local_wvalid <= 0;
-              m_local_wlast <= 0;
-              m_local_bready <= 1;
-              state <= WR_RESP;
-            end else begin
-              m_local_wdata <= g_data;
-              m_local_wstrb <= g_strb;
-              m_local_wlast <= (wbeat == nb_l);
-              for (int j = 0; j < Q; j++) gp[j] <= gp[j] + 10'(Q);
-              wbeat <= wbeat + 8'd1;
-            end
-          end
+        P_END: begin
+          // all chunks planned: done when every beat is written and acked
+          if (!s_act && df_cnt == 2'd0 && wq_cnt == 3'd0 && bcnt == '0) pstate <= P_IDLE;
         end
+        default: pstate <= P_IDLE;
+      endcase
 
-        WR_RESP: begin
-          if (m_local_bvalid && m_local_bready) begin
-            m_local_bready <= 0;
-            cur_local <= cur_local + {24'b0, chunk, 3'b000};
-            state <= last_chunk ? DONE_STATE : W_POP;
-          end
-        end
+      // Streamer
+      if (rfire) begin
+        rcnt <= rcnt + 8'd1;
+        r_lastb <= rcnt + 8'd1 == s.nb_h;
+        if (r_end && s.tail) s_tail <= 1;
+      end
+      if (emit) begin
+        wcnt <= wcnt + 8'd1;
+        for (int j = 0; j < Q; j++) gp[j] <= gp[j] + 10'(Q);
+      end
+      if (s_end) begin
+        s_act  <= 0;
+        s_tail <= 0;
+      end
+      if (s_load) begin
+        // next chunk: counters and lane positions from its descriptor
+        s_act <= 1;
+        s_tail <= 0;
+        rcnt <= 0;
+        r_lastb <= df[df_rp].nb_h == 8'd0;
+        wcnt <= 0;
+        for (int j = 0; j < Q; j++) gp[j] <= 10'(j) - 10'(df[df_rp].off_l);
+      end
 
-        DONE_STATE: begin
-          state <= IDLE;
-        end
-
+      // Transfer state (busy / done for the engine)
+      case (state)
+        IDLE: if (start && length > 0) state <= RUN;
+        RUN:
+        if (pstate == P_END && !s_act && df_cnt == 2'd0 && wq_cnt == 3'd0 && bcnt == '0)
+          state <= DONE_STATE;
+        DONE_STATE: state <= IDLE;
         default: state <= IDLE;
       endcase
     end
@@ -937,8 +1009,8 @@ module dma_h2c
     7'(inflight),
     7'(cf_wp),
     7'(cf_rp),
-    rbeat,
-    wbeat,
+    rcnt,
+    wcnt,
     m_host_arvalid,
     m_host_arready,
     m_host_rvalid,
@@ -953,19 +1025,25 @@ module dma_h2c
   };
 
   /* verilator lint_off UNUSEDSIGNAL */
-  wire unused_h2c = cf_pop | (|m_host_rresp) | (|m_local_bresp);
+  // m_host_rlast: the streamer counts R beats against the chunk's nb_h
+  wire unused_h2c = cf_pop | (|m_host_rresp) | (|m_local_bresp) | m_host_rlast;
   /* verilator lint_on UNUSEDSIGNAL */
 endmodule
 
 //=============================================================================
 // C2H Engine: FPGA → Host
-// Per chunk: one local read burst, then one host write burst (one MWr TLP of
-// up to 512 B) with strobes on the transfer's first and last QW.
+// A read issuer sends one local read burst per chunk, up to LRD ahead; the
+// write side takes the chunks in order, sends each one's host write request
+// (one MWr TLP of up to 512 B) and, once the bridge has taken it, turns the
+// chunk's R beats into W beats as they arrive (v8 read-ahead and
+// streaming), strobes on the transfer's first and last QW. Up to v7 each
+// chunk was read into a buffer, then written, then its B awaited.
 //=============================================================================
 module dma_c2h
   import rtile_pkg::*;
 #(
-    parameter int DW = 64
+    parameter int DW  = 64,
+    parameter int LRD = 4    // local reads issued ahead
 ) (
     input logic clk,
     input logic rst_n,
@@ -1011,73 +1089,16 @@ module dma_c2h
 );
 
   localparam int Q = DW / 64;
-  localparam int LQ = $clog2(Q);
+  localparam int LQ = $clog2(Q);  // 0 for Q = 1
 
   initial begin
     if (DW < 64 || DW > 1024 || (DW & (DW - 1)) != 0) $error("dma_c2h: DW must be 64..1024");
+    if (LRD < 1 || LRD > 16 || (LRD & (LRD - 1)) != 0)
+      $error("dma_c2h: LRD must be a power of 2, 1..16");
   end
 
-  // Chunk buffer stored source-aligned: QW q = (chunk QW) + (source lane
-  // offset) is bank q mod Q, row q / Q, so a source beat is one row
-  localparam int NR = (Q == 1) ? 64 : 64 / Q + 1;  // rows
-  localparam int LNR = $clog2(NR);
-  localparam int LQS = (LQ > 0) ? LQ : 1;  // width of a bank index
-  logic [63:0] bmem[Q][NR];
-
-  typedef enum logic [3:0] {
-    IDLE,
-    CALC_BURST,
-    CALC_MIN,
-    CALC_BEATS,
-    RD_ADDR,
-    RD_DATA,
-    WR_ADDR,
-    WR_DATA_BURST,
-    WR_RESP,
-    DONE_STATE
-  } state_e;
-
-  state_e state;
-  logic [63:0] cur_host;  // 8-byte aligned
-  logic [33:0] cur_local;  // 8-byte aligned
-  logic [29:0] beats_left;  // QWs left in the transfer
-  logic [6:0] chunk;  // QWs in this chunk
-  logic [6:0] lim_len, lim_addr, lim_len_r, lim_addr_r;  // chunk limits
-  logic last_chunk;  // this chunk ends the transfer (registered)
-  logic [7:0] first_strb, last_strb;
-  logic first_pending;
-  logic [5:0] off_h, off_l;
-  logic [7:0] rbeat, wbeat;
-  logic [7:0] nb_h, nb_l;
-  logic signed [9:0] gp[Q];
-  // Gather: lane j reads bank rsel[j]; bank b is read at row brow[b]
-  // (beat + bofs[b], bofs in -1..1); set once per burst (timing)
-  logic [LQS-1:0] rsel[Q];
-  logic signed [LNR+1:0] brow[Q];
-  logic signed [1:0] bofs[Q];
-  logic [63:0] bank_out[Q];
-
-
-  dma_chunk u_chunk (
-      .cur_host,
-      .beats_left,
-      .burst_len,
-      .align64,
-      .lim_len,
-      .lim_addr
-  );
-
-  assign busy = (state != IDLE) && (state != DONE_STATE);
-  assign done = (state == DONE_STATE);
-
-  assign m_local_arsize = 3'(LQ + 3);
-  assign m_local_arburst = 2'b01;
-  assign m_host_awsize = 3'(LQ + 3);
-  assign m_host_awburst = 2'b01;
-
-  wire [32:0] span = {30'b0, host_addr[2:0]} + {1'b0, length} + 33'd7;
-  wire [ 2:0] end_off = 3'(host_addr[2:0] + length[2:0]);
-
+  // Lane of a QW address and beats - 1 of a burst of n QWs starting there
+  localparam int LQS = (LQ > 0) ? LQ : 1;  // width of a lane index
   function automatic logic [5:0] lane_of(input logic [63:0] a);
     return 6'((a >> 3) & (64'(Q) - 64'd1));
   endfunction
@@ -1085,205 +1106,414 @@ module dma_c2h
     return 8'(((9'(off) + 9'(n) + 9'(Q - 1)) >> LQ) - 9'd1);
   endfunction
 
-  // Gather: host W beat from the buffer at gp
-  logic [  DW-1:0] g_data;
-  logic [DW/8-1:0] g_strb;
-  always_comb begin
-    for (int b = 0; b < Q; b++) bank_out[b] = bmem[b][brow[b][LNR-1:0]];
-    for (int j = 0; j < Q; j++) begin
-      logic signed [9:0] p;
-      p = gp[j];
-      g_data[j*64+:64] = bank_out[rsel[j]];
-      g_strb[j*8+:8] = (p >= 0 && p < 10'(chunk)) ?
-          dma_beat_strb(first_pending, last_chunk, p[6:0], chunk, first_strb, last_strb) : 8'h00;
-    end
-  end
+  // Transfer geometry from the start registers
+  wire [32:0] span = {30'b0, host_addr[2:0]} + {1'b0, length} + 33'd7;
+  wire [ 2:0] end_off = 3'(host_addr[2:0] + length[2:0]);  // (off + len) mod 8
 
-  // Bank rows: no reset (timing: brow is the block RAM read address; a
-  // reset there fans out to every RAM port). Loaded before the first gather.
-  wire brow_load = state == RD_DATA && m_local_rvalid && m_local_rready &&
-                   (m_local_rlast || rbeat == nb_l);
-  wire brow_inc = state == WR_DATA_BURST &&
-                  (((!m_host_awvalid || m_host_awready) && !m_host_wvalid && wbeat == 8'd0) ||
-                   (m_host_wvalid && m_host_wready && !m_host_wlast));
-  always_ff @(posedge clk) begin
-    for (int b = 0; b < Q; b++)
-    if (brow_load) brow[b] <= (LNR + 2)'(bofs[b]);
-    else if (brow_inc) brow[b] <= brow[b] + 1'b1;
-  end
+  // Write-side state (declared first: the issuer waits for DONE_STATE)
+  typedef enum logic [3:0] {
+    IDLE,
+    RUN,
+    DONE_STATE
+  } state_e;
 
-  // Scatter: local R beat rbeat into the buffer
+  state_e state;
+
+  //===========================================================================
+  // Read issuer: plans the chunks (dma_chunk limits on the host address)
+  // and sends one local read per chunk, up to LRD ahead of the write side.
+  // Each chunk goes into the chunk FIFO {QWs, local lane, local beats - 1,
+  // last}. The local slaves return bursts in request order. top routes R
+  // by bit 33 of the last AR, so a read to the other target waits until no
+  // read is in flight.
+  //===========================================================================
+  typedef enum logic [2:0] {
+    I_IDLE,
+    I_CALC_BURST,
+    I_CALC_MIN,
+    I_CALC_BEATS,
+    I_ADDR,
+    I_WAIT
+  } istate_e;
+  istate_e istate;
+  logic [63:0] rd_host;  // 8-byte aligned
+  logic [33:0] rd_local;  // 8-byte aligned
+  logic [29:0] rd_left;  // QWs not yet requested
+  logic [6:0] lim_len, lim_addr, lim_len_r, lim_addr_r;
+  logic [6:0] i_chunk;
+  logic [5:0] i_off;  // local lane of the chunk's first QW
+  localparam int LLR = (LRD > 1) ? $clog2(LRD) : 1;
+  logic [LLR:0] inflight;  // reads issued whose data is not all received
+  logic ar_ddr_last;  // bit 33 of the last local read
+
+  dma_chunk u_chunk (
+      .cur_host  (rd_host),
+      .beats_left(rd_left),
+      .burst_len,
+      .align64,
+      .lim_len,
+      .lim_addr
+  );
+
+  // Chunk FIFO (registers, depth LRD)
+  localparam int CW = 7 + 6 + 8 + 1;
+  (* ramstyle = "logic" *) logic [CW-1:0] cf[LRD];
+  logic [LLR:0] cf_wp, cf_rp;
+  wire cf_empty = cf_wp == cf_rp;
+  wire [LLR-1:0] cf_wi = cf_wp[LLR-1:0] & LLR'(LRD - 1);
+  wire [LLR-1:0] cf_ri = cf_rp[LLR-1:0] & LLR'(LRD - 1);
+  wire ar_fire = m_local_arvalid && m_local_arready;
+  logic cf_pop;  // write side takes the head chunk
+  logic rd_chunk_done;  // write side has received all R beats of a chunk
+
+  assign m_local_arsize  = 3'(LQ + 3);  // DW/8 bytes per beat
+  assign m_local_arburst = 2'b01;  // INCR
+  assign m_host_awsize   = 3'(LQ + 3);
+  assign m_host_awburst  = 2'b01;
+
   always_ff @(posedge clk) begin
-    if (state == RD_DATA && m_local_rvalid && m_local_rready)
-      for (int j = 0; j < Q; j++) bmem[j][rbeat[LNR-1:0]] <= m_local_rdata[j*64+:64];
+    if (istate == I_ADDR && ar_fire)
+      cf[cf_wi] <= {i_chunk, i_off, m_local_arlen, rd_left == 30'(i_chunk)};
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      state <= IDLE;
-      cur_host <= 0;
-      cur_local <= 0;
-      beats_left <= 0;
-      chunk <= 0;
+      istate <= I_IDLE;
+      rd_host <= 0;
+      rd_local <= 0;
+      rd_left <= 0;
       lim_len_r <= 0;
       lim_addr_r <= 0;
-      last_chunk <= 0;
-      first_strb <= 0;
-      last_strb <= 0;
-      first_pending <= 0;
-      off_h <= 0;
-      off_l <= 0;
-      rbeat <= 0;
-      wbeat <= 0;
-      nb_h <= 0;
-      nb_l <= 0;
-      for (int j = 0; j < Q; j++) gp[j] <= 10'(j);
-      for (int b = 0; b < Q; b++) begin
-        rsel[b] <= LQS'(b);
-        bofs[b] <= '0;
-      end
+      i_chunk <= 0;
+      i_off <= 0;
+      inflight <= 0;
+      ar_ddr_last <= 0;
+      cf_wp <= 0;
       m_local_araddr <= 0;
       m_local_arlen <= 0;
       m_local_arvalid <= 0;
-      m_local_rready <= 0;
-      m_host_awaddr <= 0;
-      m_host_awlen <= 0;
-      m_host_awuser <= 0;
-      m_host_awvalid <= 0;
-      m_host_wdata <= 0;
-      m_host_wstrb <= 0;
-      m_host_wlast <= 0;
-      m_host_wvalid <= 0;
-      m_host_bready <= 0;
     end else begin
-      case (state)
-        IDLE: begin
+      inflight <= inflight + (LLR + 1)'(istate == I_ADDR && ar_fire) - (LLR + 1)'(rd_chunk_done);
+      case (istate)
+        I_IDLE: begin
           if (start && length > 0) begin
-            cur_host <= {host_addr[63:3], 3'b0};
-            cur_local <= {local_addr[33:3], 3'b0};
-            beats_left <= span[32:3];
-            first_strb <= 8'hFF << host_addr[2:0];
-            last_strb <= (end_off == 3'd0) ? 8'hFF : (8'hFF >> (4'd8 - {1'b0, end_off}));
-            first_pending <= 1;
-            state <= CALC_BURST;
+            rd_host  <= {host_addr[63:3], 3'b0};
+            rd_local <= {local_addr[33:3], 3'b0};
+            rd_left  <= span[32:3];
+            istate   <= I_CALC_BURST;
           end
         end
-
-        CALC_BURST: begin
+        I_CALC_BURST: begin
           lim_len_r <= lim_len;
           lim_addr_r <= lim_addr;
-          state <= CALC_MIN;
+          istate <= I_CALC_MIN;
         end
-
-        CALC_MIN: begin
-          chunk <= (lim_len_r < lim_addr_r) ? lim_len_r : lim_addr_r;
-          off_h <= lane_of(cur_host);
-          off_l <= lane_of({30'b0, cur_local});
-          rbeat <= 0;
-          state <= CALC_BEATS;
+        I_CALC_MIN: begin
+          i_chunk <= (lim_len_r < lim_addr_r) ? lim_len_r : lim_addr_r;
+          i_off   <= lane_of({30'b0, rd_local});
+          istate  <= I_CALC_BEATS;
         end
-
-        CALC_BEATS: begin
-          // Beats of both bursts from the registered chunk (timing: not in
-          // the same cycle as the chunk limits)
-          nb_h <= nbeats_m1(off_h, chunk);
-          nb_l <= nbeats_m1(off_l, chunk);
-          last_chunk <= (beats_left == 30'(chunk));
-          // Gather tables, d = source lane offset - destination lane offset:
-          // lane j reads bank (j + d) mod Q; bank b is read by lane
-          // jb = (b - d) mod Q at row beat + floor((jb + d) / Q)
-          for (int j = 0; j < Q; j++)
-          rsel[j] <= LQS'((j + int'(off_l) - int'(off_h) + Q) & (Q - 1));
-          for (int b = 0; b < Q; b++) begin
-            int jb, tt;
-            jb = (b - int'(off_l) + int'(off_h) + Q) & (Q - 1);
-            tt = jb + int'(off_l) - int'(off_h);
-            bofs[b] <= (tt < 0) ? -2'sd1 : (tt >= Q) ? 2'sd1 : 2'sd0;
+        I_CALC_BEATS: begin
+          // Room for one more read, and the same target as the reads in flight
+          if (inflight < (LLR + 1)'(LRD) && (inflight == '0 || rd_local[33] == ar_ddr_last)) begin
+            m_local_araddr  <= rd_local;
+            m_local_arlen   <= nbeats_m1(i_off, i_chunk);
+            m_local_arvalid <= 1;
+            istate          <= I_ADDR;
           end
-          state <= RD_ADDR;
         end
-
-        RD_ADDR: begin
-          m_local_araddr  <= cur_local;
-          m_local_arlen   <= nb_l;
-          m_local_arvalid <= 1;
-          if (m_local_arvalid && m_local_arready) begin
+        I_ADDR: begin
+          if (ar_fire) begin
             m_local_arvalid <= 0;
-            m_local_rready <= 1;
-            state <= RD_DATA;
+            ar_ddr_last <= m_local_araddr[33];
+            cf_wp <= cf_wp + 1'b1;
+            rd_host <= rd_host + {54'b0, i_chunk, 3'b000};
+            rd_local <= rd_local + {24'b0, i_chunk, 3'b000};
+            rd_left <= rd_left - 30'(i_chunk);
+            istate <= (rd_left == 30'(i_chunk)) ? I_WAIT : I_CALC_BURST;
           end
         end
+        I_WAIT: begin
+          // All reads issued; back to idle with the write side
+          if (state == DONE_STATE) istate <= I_IDLE;
+        end
+        default: istate <= I_IDLE;
+      endcase
+    end
+  end
 
-        RD_DATA: begin
-          if (m_local_rvalid && m_local_rready) begin
-            rbeat <= rbeat + 8'd1;
-            if (m_local_rlast || rbeat == nb_l) begin
-              m_local_rready <= 0;
-              for (int j = 0; j < Q; j++) gp[j] <= 10'(j) - 10'(off_h);
-              state <= WR_ADDR;
-            end
+  //===========================================================================
+  // Write side: the planner takes the chunks from the FIFO, sends each
+  // chunk's host AW and, once it is taken, hands a descriptor to the
+  // streamer (2-entry queue): the bridge drops W beats that arrive before
+  // their AW is registered. The streamer is the one of dma_h2c with the
+  // sides swapped: source = local, destination = host, d = local lane -
+  // host lane; host beat w lane j takes lane (j + e) mod Q of the R beat
+  // just received (B) or of the one before it (A), e = d for d > 0 (the W
+  // beat lags one R beat), e = d + Q otherwise; at most one tail beat per
+  // chunk. B responses are counted (docs/3-dma-engine/mas.md 3.2.5).
+  //===========================================================================
+  localparam int WQD = 4;  // W queue depth (shift register: head = register)
+  typedef struct packed {
+    logic [6:0] chunk;  // QWs
+    logic [5:0] off_h;  // host lane of the first QW
+    logic [7:0] nb_l;  // local beats - 1
+    logic [7:0] nb_h;  // host beats - 1
+    logic last;  // last chunk of the transfer
+    logic first;  // first chunk of the transfer
+    logic lag;  // d > 0: W beat w follows R beat w + 1
+    logic tail;  // one W beat after the last R beat
+    logic [Q-1:0] selb;  // lane j takes the newest beat (B), else A
+    logic [Q-1:0][LQS-1:0] idx;  // lane of A / B for lane j
+  } desc_t;
+
+  // Planner
+  typedef enum logic [2:0] {
+    P_IDLE,
+    P_POP,
+    P_PLAN,
+    P_AW,
+    P_END
+  } pstate_e;
+  pstate_e pstate;
+  logic [63:0] cur_host;  // 8-byte aligned
+  logic [7:0] first_strb, last_strb;
+  logic p_first;  // the next chunk is the first of the transfer
+  logic [6:0] p_chunk;
+  logic [5:0] p_off_h, p_off_l;
+  logic [7:0] p_nb_l;
+  logic p_last;
+  logic [7:0] bcnt;  // host writes whose B is outstanding
+
+  // Descriptor queue (registers, 2 entries)
+  desc_t df[2];
+  logic df_wp, df_rp;
+  logic [1:0] df_cnt;
+  logic df_push;  // planner pushes when the chunk's AW is taken
+  desc_t df_in;
+
+  // Streamer
+  desc_t s;  // current chunk
+  logic s_act;  // a chunk is being streamed
+  logic s_tail;  // its R beats are in, the tail beat is still to be written
+  logic [7:0] rcnt, wcnt;  // R beats received, W beats produced
+  logic [DW-1:0] a_beat;  // previous R beat
+  logic signed [9:0] gp[Q];  // chunk QW of lane j in the next W beat
+
+  // W queue
+  logic [DW-1:0] wq_d[WQD];
+  logic [DW/8-1:0] wq_s[WQD];
+  logic wq_l[WQD];
+  logic [2:0] wq_cnt;
+  logic wq_v;  // wq_cnt != 0, a register (wvalid)
+  logic r_lastb;  // the next R beat is the chunk's last: rcnt == s.nb_l
+  wire wfire = m_host_wvalid && m_host_wready;
+
+  assign busy = state == RUN;
+  assign done = state == DONE_STATE;
+  assign cf_pop = pstate == P_POP && !cf_empty && df_cnt < 2'd2;
+
+  // R: taken while a chunk streams and the W queue has room for its beat
+  assign m_local_rready = s_act && !s_tail && wq_cnt <= 3'(WQD - 2);
+  wire rfire = m_local_rvalid && m_local_rready;
+  wire r_end = rfire && r_lastb;  // last R beat of the chunk
+  assign rd_chunk_done = r_end;
+  // A W beat this cycle: from an R beat (not the first one when lagging),
+  // or the tail beat
+  wire em_tail = s_act && s_tail && wq_cnt <= 3'(WQD - 1);
+  wire emit = (rfire && !(s.lag && rcnt == 8'd0)) || em_tail;
+  wire s_end = (r_end && !s.tail) || em_tail;  // chunk done
+  wire s_load = (!s_act || s_end) && df_cnt != 2'd0;
+
+  // Gather and strobes of the emitted W beat
+  logic [DW-1:0] g_data;
+  logic [DW/8-1:0] g_strb;
+  always_comb begin
+    for (int j = 0; j < Q; j++) begin
+      logic [63:0] bq, aq;
+      bq = em_tail ? 64'b0 : m_local_rdata[int'(s.idx[j])*64+:64];
+      aq = a_beat[int'(s.idx[j])*64+:64];
+      g_data[j*64+:64] = s.selb[j] ? bq : aq;
+      g_strb[j*8+:8] = (gp[j] >= 0 && gp[j] < 10'(s.chunk)) ?
+          dma_beat_strb(s.first, s.last, gp[j][6:0], s.chunk, first_strb, last_strb) : 8'h00;
+    end
+  end
+
+  // Planner: descriptor of the popped chunk (P_PLAN / P_AW)
+  always_comb begin
+    int d, e;
+    df_in.chunk = p_chunk;
+    df_in.off_h = p_off_h;
+    df_in.nb_l = p_nb_l;
+    df_in.nb_h = nbeats_m1(p_off_h, p_chunk);
+    df_in.last = p_last;
+    df_in.first = p_first;
+    d = int'(p_off_l) - int'(p_off_h);
+    df_in.lag = d > 0;
+    e = (d > 0) ? d : d + Q;
+    df_in.tail = (d > 0) ? (df_in.nb_h == p_nb_l) : (df_in.nb_h == p_nb_l + 8'd1);
+    for (int j = 0; j < Q; j++) begin
+      df_in.selb[j] = (j + e) >= Q;
+      df_in.idx[j]  = LQS'((j + e) % Q);
+    end
+  end
+  wire aw_fire = m_host_awvalid && m_host_awready;
+  assign df_push = pstate == P_AW && aw_fire;
+
+  always_ff @(posedge clk) begin
+    if (df_push) df[df_wp] <= df_in;
+    if (s_load) s <= df[df_rp];
+    if (rfire) a_beat <= m_local_rdata;
+  end
+
+  // W queue (shift register): out of entry 0, in at the first free entry.
+  // Next value with and without a pop computed from registers, wfire (the
+  // bridge's wready) only picks between them (as in dma_h2c)
+  always_ff @(posedge clk) begin
+    for (int i = 0; i < WQD; i++) begin
+      logic ld_pop, ld_stay;
+      logic [DW-1:0] d_pop, d_stay;
+      logic [DW/8-1:0] s_pop, s_stay;
+      logic l_pop, l_stay;
+      ld_pop  = emit && 3'(i) == wq_cnt - 3'd1;
+      ld_stay = emit && 3'(i) == wq_cnt;
+      d_pop   = ld_pop ? g_data : wq_d[(i<WQD-1)?i+1 : i];
+      s_pop   = ld_pop ? g_strb : wq_s[(i<WQD-1)?i+1 : i];
+      l_pop   = ld_pop ? (wcnt == s.nb_h) : wq_l[(i<WQD-1)?i+1 : i];
+      d_stay  = ld_stay ? g_data : wq_d[i];
+      s_stay  = ld_stay ? g_strb : wq_s[i];
+      l_stay  = ld_stay ? (wcnt == s.nb_h) : wq_l[i];
+      wq_d[i] <= wfire ? d_pop : d_stay;
+      wq_s[i] <= wfire ? s_pop : s_stay;
+      wq_l[i] <= wfire ? l_pop : l_stay;
+    end
+  end
+  assign m_host_wvalid = wq_v;
+  assign m_host_wdata  = wq_d[0];
+  assign m_host_wstrb  = wq_s[0];
+  assign m_host_wlast  = wq_l[0];
+  assign m_host_bready = 1'b1;
+  wire bfire = m_host_bvalid && m_host_bready;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      state <= IDLE;
+      pstate <= P_IDLE;
+      cur_host <= 0;
+      first_strb <= 0;
+      last_strb <= 0;
+      p_first <= 0;
+      p_chunk <= 0;
+      p_off_h <= 0;
+      p_off_l <= 0;
+      p_nb_l <= 0;
+      p_last <= 0;
+      bcnt <= 0;
+      cf_rp <= 0;
+      df_wp <= 0;
+      df_rp <= 0;
+      df_cnt <= 0;
+      s_act <= 0;
+      s_tail <= 0;
+      rcnt <= 0;
+      wcnt <= 0;
+      wq_cnt <= 0;
+      wq_v <= 0;
+      r_lastb <= 0;
+      for (int j = 0; j < Q; j++) gp[j] <= 10'(j);
+      m_host_awaddr  <= 0;
+      m_host_awlen   <= 0;
+      m_host_awuser  <= 0;
+      m_host_awvalid <= 0;
+    end else begin
+      bcnt   <= bcnt + 8'(aw_fire) - 8'(bfire);
+      wq_cnt <= wq_cnt + 3'(emit) - 3'(wfire);
+      wq_v   <= wq_cnt + 3'(emit) - 3'(wfire) != 3'd0;
+      df_cnt <= df_cnt + 2'(df_push) - 2'(s_load);
+      if (df_push) df_wp <= !df_wp;
+      if (s_load) df_rp <= !df_rp;
+
+      // Planner
+      case (pstate)
+        P_IDLE: begin
+          if (start && length > 0) begin
+            cur_host <= {host_addr[63:3], 3'b0};
+            first_strb <= 8'hFF << host_addr[2:0];
+            last_strb <= (end_off == 3'd0) ? 8'hFF : (8'hFF >> (4'd8 - {1'b0, end_off}));
+            p_first <= 1;
+            pstate <= P_POP;
           end
         end
-
-        WR_ADDR: begin
-          // One host write burst per chunk = one MWr TLP
-          m_host_awaddr  <= cur_host;
-          m_host_awlen   <= nb_h;
-          m_host_awuser  <= chunk;
+        P_POP: begin
+          if (cf_pop) begin
+            {p_chunk, p_off_l, p_nb_l, p_last} <= cf[cf_ri];
+            cf_rp <= cf_rp + 1'b1;
+            p_off_h <= lane_of(cur_host);
+            pstate <= P_PLAN;
+          end
+        end
+        P_PLAN: begin
+          // the chunk's host write request (one MWr)
+          m_host_awaddr <= cur_host;
+          m_host_awlen <= df_in.nb_h;
+          m_host_awuser <= p_chunk;
           m_host_awvalid <= 1;
-          wbeat          <= 8'd0;
-          state          <= WR_DATA_BURST;
+          pstate <= P_AW;
         end
-
-        WR_DATA_BURST: begin
-          // AW first, then the W beats (the bridge registers AW before W)
-          if (m_host_awvalid && m_host_awready) m_host_awvalid <= 0;
-
-          if ((!m_host_awvalid || m_host_awready) && !m_host_wvalid && wbeat == 8'd0) begin
-            m_host_wdata  <= g_data;
-            m_host_wstrb  <= g_strb;
-            m_host_wvalid <= 1;
-            m_host_wlast  <= (nb_h == 8'd0);
-            for (int j = 0; j < Q; j++) gp[j] <= gp[j] + 10'(Q);
-            wbeat <= 8'd1;
-          end
-
-          if (m_host_wvalid && m_host_wready) begin
-            first_pending <= 0;
-            if (m_host_wlast) begin
-              m_host_wvalid <= 0;
-              m_host_wlast <= 0;
-              m_host_bready <= 1;
-              state <= WR_RESP;
-            end else begin
-              m_host_wdata <= g_data;
-              m_host_wstrb <= g_strb;
-              m_host_wlast <= (wbeat == nb_h);
-              for (int j = 0; j < Q; j++) gp[j] <= gp[j] + 10'(Q);
-              wbeat <= wbeat + 8'd1;
-            end
+        P_AW: begin
+          // descriptor pushed with the handshake (df_push)
+          if (aw_fire) begin
+            m_host_awvalid <= 0;
+            cur_host <= cur_host + {54'b0, p_chunk, 3'b000};
+            p_first <= 0;
+            pstate <= p_last ? P_END : P_POP;
           end
         end
-
-        WR_RESP: begin
-          if (m_host_bvalid && m_host_bready) begin
-            m_host_bready <= 0;
-            cur_host <= cur_host + {54'b0, chunk, 3'b000};
-            cur_local <= cur_local + {24'b0, chunk, 3'b000};
-            if (last_chunk) state <= DONE_STATE;
-            else begin
-              beats_left <= beats_left - 30'(chunk);
-              state <= CALC_BURST;
-            end
-          end
+        P_END: begin
+          // all chunks planned: done when every beat is written and acked
+          if (!s_act && df_cnt == 2'd0 && wq_cnt == 3'd0 && bcnt == '0) pstate <= P_IDLE;
         end
+        default: pstate <= P_IDLE;
+      endcase
 
-        DONE_STATE: begin
-          state <= IDLE;
-        end
+      // Streamer
+      if (rfire) begin
+        rcnt <= rcnt + 8'd1;
+        r_lastb <= rcnt + 8'd1 == s.nb_l;
+        if (r_end && s.tail) s_tail <= 1;
+      end
+      if (emit) begin
+        wcnt <= wcnt + 8'd1;
+        for (int j = 0; j < Q; j++) gp[j] <= gp[j] + 10'(Q);
+      end
+      if (s_end) begin
+        s_act  <= 0;
+        s_tail <= 0;
+      end
+      if (s_load) begin
+        // next chunk: counters and lane positions from its descriptor
+        s_act <= 1;
+        s_tail <= 0;
+        rcnt <= 0;
+        r_lastb <= df[df_rp].nb_l == 8'd0;
+        wcnt <= 0;
+        for (int j = 0; j < Q; j++) gp[j] <= 10'(j) - 10'(df[df_rp].off_h);
+      end
 
+      // Transfer state (busy / done for the engine)
+      case (state)
+        IDLE: if (start && length > 0) state <= RUN;
+        RUN:
+        if (pstate == P_END && !s_act && df_cnt == 2'd0 && wq_cnt == 3'd0 && bcnt == '0)
+          state <= DONE_STATE;
+        DONE_STATE: state <= IDLE;
         default: state <= IDLE;
       endcase
     end
   end
+
+  /* verilator lint_off UNUSEDSIGNAL */
+  // m_local_rlast: the streamer counts R beats against the chunk's nb_l
+  wire unused_c2h = (|m_local_rresp) | (|m_host_bresp) | m_local_rlast;
+  /* verilator lint_on UNUSEDSIGNAL */
 endmodule

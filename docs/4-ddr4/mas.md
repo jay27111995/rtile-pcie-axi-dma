@@ -170,6 +170,19 @@ counter.
 - **Reads:** the lines covering the burst are queued (at most `RD_MAX` =
   16 in flight, the response FIFO depth); returned lines are sliced into R
   beats (`DW` <= 512) or collected (`DW` = 1024).
+- **Reads ahead (v8):** the request side (`rq_line` / `rq_end` /
+  `rq_done`) takes the next AR once all lines of the newest burst are
+  queued; up to `RPD` = 4 bursts wait in a queue (`rp_ra`, `rp_beats`)
+  for the response side (`ra`, `rbeats`), which loads the next one as soon
+  as all beats of the current burst are taken. Back to `A_IDLE` (writes
+  accepted again) after the last beat of the last burst. Up to v7 each
+  burst waited for the previous one's last R beat, so every 512 B chunk
+  paid the full read latency (C2H 3.15 GB/s). Simulation, C2H 64 KB at
+  512 bits (`tb_rtile` test 35): one pending burst gave 22 cycles per
+  512 B (the DMA port had a request 64 % of the afi cycles), 4 pending
+  with 16 lines in flight 14.8. 32 lines gave 13.8, but the 32 x 512-bit
+  register FIFO failed core timing (0x59); a block RAM FIFO would be the
+  way to more lines.
 - Request FIFO entries: `{write, line[26:0], data[511:0], mask[63:0]}`,
   depth 16; response FIFO: 512-bit lines, depth 16.
 - The request FIFO write is registered (the FIFO sits by the EMIF);

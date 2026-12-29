@@ -9,6 +9,7 @@
 //                (SIM_CMD_IRQ_WAIT)
 // Socket: $PCIE_SIM_SOCKET or SIM_SOCKET_PATH.
 //=============================================================================
+#include "bar0_regs.h" // generated: regs/gen_regs.py
 #include "pcie_device.h"
 #include "sim_protocol.h"
 
@@ -26,8 +27,8 @@ namespace pcie {
 namespace {
 
 // Design constants of the simulated FPGA (rtl/msix_table.sv, R-Tile IP)
-constexpr uint32_t kMsixTable = 0x8000;
-constexpr uint32_t kMsixPba = 0x8800;
+constexpr uint32_t kMsixTable = BAR0_MSIX_BASE;
+constexpr uint32_t kMsixPba = BAR0_MSIX_PBA;
 constexpr unsigned kMsixVectors = 4;
 constexpr uint32_t kMsiAddr = 0xFEE00000u; // x86 MSI window
 constexpr uint32_t kMsiDataBase = 0x00004020u;

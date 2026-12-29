@@ -14,6 +14,7 @@ rm -rf "$OBJ"
 verilator --cc --exe -Wall -Wno-fatal --top-module axi_bridge_hw +define+DMA_DATA_W=${DMA_W:-512} +define+DMA_MAX_RD=${DMA_RD:-1} \
     -I../rtl \
     ../rtl/rtile_pkg.sv \
+    ../rtl/bar0_regs_pkg.sv \
     ../rtl/rtile_crdt.sv \
     ../rtl/axi_ram.sv \
     ../rtl/dma_engine.sv \

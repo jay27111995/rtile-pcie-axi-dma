@@ -99,14 +99,14 @@ module pcie_status #(
       end
       if (rd_pend) begin
         case (ra)
-          12'h000: s_axi_rdata <= st[63:0];
-          12'h008: s_axi_rdata <= st[127:64];
-          12'h010: s_axi_rdata <= 64'(MAX_RD);
-          12'h018: s_axi_rdata <= rdd[63:0];
-          12'h020: s_axi_rdata <= rdd[127:64];
-          12'h028: s_axi_rdata <= rdd[191:128];
-          12'h030: s_axi_rdata <= rdd[255:192] | 64'(ovf);  // ovf in bit 0
-          12'h038: s_axi_rdata <= h2cd;
+          12'(bar0_regs_pkg::PSTAT_TX_CRDT): s_axi_rdata <= st[63:0];
+          12'(bar0_regs_pkg::PSTAT_TX_EARLY): s_axi_rdata <= st[127:64];
+          12'(bar0_regs_pkg::PSTAT_CAPS): s_axi_rdata <= 64'(MAX_RD);
+          12'(bar0_regs_pkg::PSTAT_RD_SLOTS): s_axi_rdata <= rdd[63:0];
+          12'(bar0_regs_pkg::PSTAT_RD_SENT): s_axi_rdata <= rdd[127:64];
+          12'(bar0_regs_pkg::PSTAT_RD_CPL): s_axi_rdata <= rdd[191:128];
+          12'(bar0_regs_pkg::PSTAT_RD_MRD): s_axi_rdata <= rdd[255:192] | 64'(ovf);  // ovf in bit 0
+          12'(bar0_regs_pkg::PSTAT_H2C_DBG): s_axi_rdata <= h2cd;
           default: s_axi_rdata <= '0;
         endcase
         s_axi_rvalid <= 1'b1;

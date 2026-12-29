@@ -42,6 +42,7 @@ build_tests() {
         --top-module top \
         -I../rtl \
         ../rtl/rtile_pkg.sv \
+        ../rtl/bar0_regs_pkg.sv \
         ../rtl/rtile_crdt.sv \
         ../rtl/axi_ram.sv \
         ../rtl/dma_engine.sv \
@@ -67,6 +68,7 @@ build_tests() {
         --top-module top \
         -I../rtl \
         ../rtl/rtile_pkg.sv \
+        ../rtl/bar0_regs_pkg.sv \
         ../rtl/rtile_crdt.sv \
         ../rtl/axi_ram.sv \
         ../rtl/dma_engine.sv \

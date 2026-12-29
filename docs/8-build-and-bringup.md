@@ -158,14 +158,20 @@ endpoint's node ([9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)).
 
 - [ ] **64 B AVX-512 BAR read** not retried on hardware since the RCB fix
       (v4); misaligned DMA refusal verified in simulation only
+- [ ] **AXI master sniffer entries 254-255 unreadable**: `DEPTH` 256, but
+      entry n sits at `0x040 + 32 n` in an 8 KB window (13 address bits),
+      so only entries 0-253 can be read (found writing the register map,
+      `regs/bar0.rdl`). Fix in v8: `DEPTH` 254 with the elaboration check
+      of `pcie_sniffer`
 
 ### 8.6.2 Next steps
 
-1. **Multiple outstanding host reads**: H2C is limited to about 0.63 GB/s
-   by one 512 B read at a time ([9.7.2](9-performance.md#972-phase-2-multiple-outstanding-medium)).
-   In-order read-ahead (`MAX_RD`) done: 32 reads in flight give 10062 MB/s
-   (0x4D, [9.4.12](9-performance.md#9412-host-reads-in-flight-builds-0x41--0x42--0x47--0x4d));
-   next: H2C / C2H pipelining in the engine (more than one chunk buffer)
+1. **Engine pipelining (v8)**: H2C streaming (0x57 / 0x58, 14018 MB/s
+   with 64 reads) and C2H read-ahead (0x5B / 0x5C, 11732 MB/s) are done.
+   Next: RX beats taken while TX sends (H2C), a block RAM response FIFO
+   in `ddr_axi` for more lines in flight (C2H)
+   ([9.7.5](9-performance.md#975-phase-5-engine-pipelining-v8)). The
+   limits of v7 and v8 are in [9.6](9-performance.md#96-efficiency-analysis)
 2. **DDR4 look-ahead**: ACT / PRE for later requests while the head waits
    (only helps random access; sequential traffic runs at 90 % of peak)
 3. **DDR4 channel 1** (comp1), same IP and blocks
@@ -173,6 +179,9 @@ endpoint's node ([9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)).
 
 ### 8.6.3 Done
 
+- [x] Host reads in flight (v7, 0x4D): 32 in-order MRds, H2C to DDR4
+      10062 MB/s at 16 MB; RX FIFO drains one segment per cycle and no
+      longer overflows; debug registers 0xA018-0xA038
 - [x] MSI-X (v3), completion write-back (v3), 512 B TLPs and TX credits
       (v5), configurable datapath width (v5), BAR CplD RCB split (v4)
 - [x] DMA to / from DDR4 (0x37), DDR4 controller (0x3C); single

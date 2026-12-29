@@ -5,6 +5,7 @@
 // sniffer-based latency / interrupt traces. The same code runs against the
 // hardware and the co-simulation through pcie::Device.
 //=============================================================================
+#include "bar0_regs.h" // generated: regs/gen_regs.py
 #include "pcie_device.h"
 #include <algorithm>
 #include <chrono>
@@ -17,14 +18,15 @@
 #include <vector>
 
 // DMA registers
-#define DMA_CTRL 0x00       // [0]=start, [1]=dir (0=H2C, 1=C2H), [2]=irq_en
-#define DMA_STATUS 0x08     // [0]=busy, [1]=done
-#define DMA_HOST_ADDR 0x10  // 64-bit host address
-#define DMA_LOCAL_ADDR 0x18 // local address: RAM 0x1000, DDR4 0x2_0000_0000
-#define DMA_LENGTH 0x20     // Transfer length in bytes
+#define DMA_CTRL BAR0_DMA_CTRL // [0]=start, [1]=dir (0=H2C, 1=C2H), [2]=irq_en
+#define DMA_STATUS BAR0_DMA_STATUS       // [0]=busy, [1]=done
+#define DMA_HOST_ADDR BAR0_DMA_HOST_ADDR // 64-bit host address
+#define DMA_LOCAL_ADDR                                                         \
+  BAR0_DMA_LOCAL_ADDR // local address: RAM 0x1000, DDR4 0x2_0000_0000
+#define DMA_LENGTH BAR0_DMA_LENGTH // Transfer length in bytes
 
 // Memory map
-#define RAM_BASE 0x1000
+#define RAM_BASE BAR0_RAM_BASE
 #define RAM_SIZE 4096
 #define CLOCK_PERIOD_NS 2 // 500 MHz
 
@@ -52,13 +54,14 @@ bool wait_dma_done(Bar &bar, int timeout_cycles = 10000) {
 // afterwards every byte in the range must hold the pattern and every byte
 // outside it the sentinel, so a TLP that writes too many bytes is caught.
 //=============================================================================
-#define DMA_BURST_LEN 0x28 // chunk size in beats (1-64)
+#define DMA_BURST_LEN BAR0_DMA_BURST_LEN // chunk size in beats (1-64)
 // PCIe bridge status page (pcie_status, BAR0 0xA000; DMA 0x40 / 0x48 up to
 // build 0x3E)
-#define PSTAT_CRDT 0xA000  // TX credits per type (read-only)
-#define PSTAT_EARLY 0xA008 // TLPs sent before TX credit init
-#define PSTAT_CAPS 0xA010  // MAX_RD: host reads in flight
-#define PSTAT_DBG 0xA018 // 0x018-0x038: host read / H2C debug (0x4A and later)
+#define PSTAT_CRDT BAR0_PSTAT_TX_CRDT   // TX credits per type (read-only)
+#define PSTAT_EARLY BAR0_PSTAT_TX_EARLY // TLPs sent before TX credit init
+#define PSTAT_CAPS BAR0_PSTAT_CAPS      // MAX_RD: host reads in flight
+#define PSTAT_DBG                                                              \
+  BAR0_PSTAT_RD_SLOTS // 0x018-0x038: host read / H2C debug (0x4A and later)
 
 // Host read path and H2C state after a hang (pcie_status 0x018-0x038).
 // Called before the device is closed: the next open resets the design.
@@ -220,11 +223,11 @@ bool test_c2h(Bar &bar, DmaBuffer &buf, uint32_t size) {
 // programs the MSI-X table; simulation: the sim backend programs it with
 // 32-bit writes the way the kernel does and reports the message cycle.
 //=============================================================================
-#define CTRL_START 0x1
-#define CTRL_C2H 0x2
-#define CTRL_IRQ_EN 0x4
-#define MSIX_TABLE 0x8000
-#define MSIX_PBA 0x8800
+#define CTRL_START (1u << BAR0_DMA_CTRL_START_LSB)
+#define CTRL_C2H (1u << BAR0_DMA_CTRL_DIR_LSB)
+#define CTRL_IRQ_EN (1u << BAR0_DMA_CTRL_IRQ_EN_LSB)
+#define MSIX_TABLE BAR0_MSIX_BASE
+#define MSIX_PBA BAR0_MSIX_PBA
 #define DMA_VEC 0
 
 // The design's MSI-X Table/PBA live at BAR0 0x8000/0x8800. Refuse otherwise
@@ -270,10 +273,10 @@ static const char *completion_name(Completion m) {
                                  : "write-back";
 }
 
-#define DMA_WB_ADDR 0x30       // completion record address
-#define WB_IOVA 0x100010000ULL // record page, next to the data buffer
-#define DMA_WB_SEQ 0x38        // completed transfers (read-only)
-#define CTRL_WB_EN 0x8
+#define DMA_WB_ADDR BAR0_DMA_WB_ADDR // completion record address
+#define WB_IOVA 0x100010000ULL       // record page, next to the data buffer
+#define DMA_WB_SEQ BAR0_DMA_WB_SEQ   // completed transfers (read-only)
+#define CTRL_WB_EN (1u << BAR0_DMA_CTRL_WB_EN_LSB)
 
 // One timed transfer: start write -> completion seen by the host.
 // Checks data (C2H: already in host memory at completion), done bit, record.
@@ -559,7 +562,7 @@ void usage(const char *prog) {
 //=============================================================================
 // PCIe Sniffer control (for latency measurement)
 //=============================================================================
-#define PCIE_BASE 0x2000
+#define PCIE_BASE BAR0_PCIE_SNF_BASE
 #define PCIE_STATUS (PCIE_BASE + 0x000)
 #define PCIE_ENTRY_COUNT (PCIE_BASE + 0x010)
 #define PCIE_TRACE (PCIE_BASE + 0x100)
