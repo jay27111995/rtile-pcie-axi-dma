@@ -47,6 +47,7 @@ module pcie_axi_bridge
     input  logic         rx_st_hvalid,
     input  logic         rx_st_dvalid,
     input  logic [  2:0] rx_st_bar,
+    input  logic         rx_st_req,     // beat is a header other than CplD
     output logic         rx_st_ready,
 
     output logic [ 127:0] tx_st_hdr,
@@ -339,8 +340,8 @@ module pcie_axi_bridge
   // QW counts from Length, EOP, data) before the slot lookup (timing: on
   // 0x43, 32 slots, rx_seg_fifo output -> tag -> s_recv mux -> add ->
   // s_recv failed by 0.433 ns). A beat counts only when taken
-  // (rx_st_ready): while TX sends, e.g. the MRd of the next slot, the RX
-  // FIFO holds the beat, and a CplD may be in progress then.
+  // (rx_st_ready). Since v8 CplD and data beats are taken in every TX
+  // state; a request beat waits in the RX FIFO while TX sends.
   logic cr_hdr;  // CplD header beat
   logic cr_dat;  // data-only beat (a continuation if a CplD is active)
   logic cr_eop;
@@ -442,14 +443,18 @@ module pcie_axi_bridge
     e = 10'((11'(k) + 11'd1) << MLQ) - 10'(off);
     return (e > 10'(qws)) ? qws : 7'(e);
   endfunction
-  logic [1:0] rq_cnt;  // beats in the R queue
+  logic [1:0] rq_cnt;  // beats in the R queue (0..3)
   logic r_fetch_d;  // a beat was fetched last cycle (data arrives now)
-  // Room in the R queue at the edge the fetched data arrives: the entries
-  // after this cycle's write (r_fetch_d) and pop. Up to v7 the pop was not
-  // counted and R beats left every other cycle (16 GB/s at 512 bits).
+  // Room in the 3-entry R queue for the beat fetched now, from registers
+  // only: the entries plus the beat arriving (r_fetch_d), without this
+  // cycle's pop. One beat per cycle still leaves (1 queued + 1 arriving <
+  // 3). Up to v7 the queue had 2 entries without the pop counted and beats
+  // left every other cycle (16 GB/s at 512 bits); 0x52-0x5D counted the pop
+  // (2 entries), which put the DMA engine's rready on the fetch: 0x5E
+  // failed by 0.012 ns from r_out_v to ret_ptr.
   wire r_pop = m_axi_rvalid && m_axi_rready;
   wire r_fetch = h_fresh[1] && h_sent && (h_done >= r_need_r) &&
-                 ({1'b0, rq_cnt} + {2'b0, r_fetch_d} - {2'b0, r_pop} < 3'd2);
+                 ({1'b0, rq_cnt} + {2'b0, r_fetch_d} < 3'd3);
   wire r_last = rk == h_lastb;
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -598,64 +603,49 @@ module pcie_axi_bridge
     for (int j = 0; j < MQ; j++) r_lbank[j] <= LNB'((int'(rk) * MQ + j) % NB);
   end
 
-  // R queue: fetched beat (RAM output) in, AXI R out: an output register
-  // (m_axi_rdata straight from a flop) and a skid register. Registers, not
+  // R queue: fetched beat (RAM output) in, AXI R out: a 3-entry shift
+  // register, m_axi_rdata straight from its head register. Registers, not
   // a RAM (timing: 0x3F failed by 0.080 ns from an inferred RAM's output
   // into the DMA buffer; 0x52 by 0.054 ns from the 2-entry queue's read
-  // mux into the DMA W queue).
-  logic r_out_v, r_sk_v;
-  logic [M_DATA_W-1:0] r_out_d, r_sk_d;
-  logic r_out_l, r_sk_l;
+  // mux into the DMA W queue). Next value with and without a pop from
+  // registers, r_pop only picks (as the DMA engine's W queue).
+  localparam int RQD = 3;
+  logic [M_DATA_W-1:0] rq_d[RQD];
+  logic rq_l[RQD];
+  logic rq_v;  // rq_cnt != 0, a register (rvalid)
   logic r_last_d;
   logic [M_DATA_W-1:0] r_beat;
   always_comb begin
     for (int j = 0; j < MQ; j++) r_beat[j*64+:64] = r_q[r_lbank[j]];
   end
-  // out takes the skid entry, else the fetched beat; the skid entry takes
-  // the fetched beat when out stays full (at most 2: r_fetch counts both)
   always_ff @(posedge clk) begin
-    if (r_pop) begin
-      if (r_sk_v) begin
-        r_out_d <= r_sk_d;
-        r_out_l <= r_sk_l;
-      end else if (r_fetch_d) begin
-        r_out_d <= r_beat;
-        r_out_l <= r_last_d;
-      end
-      if (r_sk_v && r_fetch_d) begin
-        r_sk_d <= r_beat;
-        r_sk_l <= r_last_d;
-      end
-    end else if (r_fetch_d) begin
-      if (!r_out_v) begin
-        r_out_d <= r_beat;
-        r_out_l <= r_last_d;
-      end else begin
-        r_sk_d <= r_beat;
-        r_sk_l <= r_last_d;
+    for (int i = 0; i < RQD; i++) begin
+      logic ld_pop, ld_stay;
+      ld_pop  = r_fetch_d && 2'(i) == rq_cnt - 2'd1;
+      ld_stay = r_fetch_d && 2'(i) == rq_cnt;
+      if (r_pop) begin
+        rq_d[i] <= ld_pop ? r_beat : rq_d[(i<RQD-1)?i+1 : i];
+        rq_l[i] <= ld_pop ? r_last_d : rq_l[(i<RQD-1)?i+1 : i];
+      end else if (ld_stay) begin
+        rq_d[i] <= r_beat;
+        rq_l[i] <= r_last_d;
       end
     end
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      r_out_v  <= 1'b0;
-      r_sk_v   <= 1'b0;
+      rq_cnt   <= '0;
+      rq_v     <= 1'b0;
       r_last_d <= 1'b0;
     end else begin
       r_last_d <= r_last;
-      if (r_pop) begin
-        r_out_v <= r_sk_v || r_fetch_d;
-        r_sk_v  <= r_sk_v && r_fetch_d;
-      end else if (r_fetch_d) begin
-        r_out_v <= 1'b1;
-        r_sk_v  <= r_out_v;
-      end
+      rq_cnt   <= rq_cnt + 2'(r_fetch_d) - 2'(r_pop);
+      rq_v     <= rq_cnt + 2'(r_fetch_d) - 2'(r_pop) != 2'd0;
     end
   end
-  assign rq_cnt       = 2'(r_out_v) + 2'(r_sk_v);
-  assign m_axi_rvalid = r_out_v;
-  assign m_axi_rdata  = r_out_d;
-  assign m_axi_rlast  = r_out_l;
+  assign m_axi_rvalid = rq_v;
+  assign m_axi_rdata  = rq_d[0];
+  assign m_axi_rlast  = rq_l[0];
   assign m_axi_rresp  = AXI_OKAY;
 
   //=========================================================================
@@ -689,6 +679,23 @@ module pcie_axi_bridge
   // mwr_ok_r (registered from host_mwr_qws) belongs to the new write
   logic mwr_copy_d;
   wire mwr_copy = f_full && !host_mwr_pending && !mwr_copy_d;
+  // AW queue (v8): AWs are taken ahead into a 2-entry queue of their
+  // geometry; the fill buffer loads the next one in the cycle it is copied
+  // out (or as soon as one arrives when it is free), so the next write's
+  // W beats follow its predecessor's without the AW -> W gap (C2H, 0x5F:
+  // the bridge took the next AW only after the copy, about 14 cycles per
+  // 512 B; simulation showed the engine's AW stalled 76 % of the time)
+  typedef struct packed {
+    logic [63:0] addr;
+    logic [6:0]  qws;
+    logic [5:0]  off;
+    logic [7:0]  lastb;
+    logic [5:0]  lastl;
+  } aw_geo_t;
+  aw_geo_t aq[2];
+  logic aq_rp, aq_wp;
+  logic [1:0] aq_cnt;
+  aw_geo_t aw_in;  // geometry of the AW registered last cycle
   wire [1:0] b_pend_n = b_pend + 2'(host_mwr_pending && host_mwr_ready_pulse) -
                         2'(m_axi_bvalid && m_axi_bready);
   logic [1:0] b_pend;  // B responses owed (TLP sent, B not yet taken)
@@ -741,6 +748,24 @@ module pcie_axi_bridge
   wire [6:0] mwr_qws_in = (aw_user_r != 7'd0) ? ((aw_user_r > 7'(MAXB)) ? 7'(MAXB) : aw_user_r) :
                           ((mwr_full_qws > 9'(MAXB)) ? 7'(MAXB) : 7'(mwr_full_qws));
   wire [7:0] mwr_last_in = 8'(mwr_off_in) + 8'(mwr_qws_in) - 8'd1;
+  always_comb begin
+    aw_in.addr  = aw_addr_r;
+    aw_in.qws   = mwr_qws_in;
+    aw_in.off   = mwr_off_in;
+    aw_in.lastb = 8'(mwr_last_in >> MLQ);
+    aw_in.lastl = 6'(mwr_last_in & 8'(MQ - 1));
+  end
+  // The fill buffer takes the next write's geometry: when it is free or
+  // copied out this cycle, from the queue head, else straight from the AW
+  // registered last cycle
+  wire fill_free = (!f_full || mwr_copy) && !host_mwr_aw_rcvd;
+  wire ld_q = fill_free && aq_cnt != 2'd0;
+  wire ld_in = fill_free && aq_cnt == 2'd0 && aw_handshake_r;
+  wire aw_ld = ld_q || ld_in;
+  aw_geo_t aw_nx;
+  assign aw_nx = ld_q ? aq[aq_rp] : aw_in;
+  wire aq_push = aw_handshake_r && !ld_in;
+  wire [1:0] aq_cnt_n = aq_cnt + 2'(aq_push) - 2'(ld_q);
   // Index of the W beat on the bus now (the registered copy lags by one;
   // wready is dropped at the beat that carries the last QW)
   logic [7:0] mwr_wbeat_in;
@@ -755,14 +780,23 @@ module pcie_axi_bridge
 
   // Scatter: entry e takes lane (e + off) mod MQ of W beat (e + off) / MQ
   always_ff @(posedge clk) begin
+    if (aq_push) aq[aq_wp] <= aw_in;
+    if (aw_ld) f_addr <= aw_nx.addr;
     if (w_handshake_r && host_mwr_aw_rcvd && !f_full)
       for (int e = 0; e < MAXB; e++) begin
         logic [7:0] idx;
         idx = 8'(e) + 8'(host_mwr_off);
         if ((idx >> MLQ) == host_mwr_wbeat) f_buf[e] <= w_data_r[(idx&8'(MQ-1))*64+:64];
       end
+    // the payload starts at the first DW with an enabled byte: shifted
+    // down one DW here when the first DW is empty, so the TX beats select
+    // from a register without a shift (timing: 0x61 failed by 0.048 ns on
+    // TX_HOST_MWR -> shift mux -> tx_data_r)
     if (mwr_copy) begin
-      host_mwr_buf  <= f_buf;
+      for (int i = 0; i < MAXB; i++)
+      host_mwr_buf[i] <= (f_first_strb[3:0] == 4'h0) ?
+          {(i < MAXB - 1) ? f_buf[(i < MAXB - 1) ? i + 1 : i][31:0] : 32'b0, f_buf[i][63:32]} :
+          f_buf[i];
       host_mwr_addr <= f_addr;
     end
   end
@@ -788,22 +822,27 @@ module pcie_axi_bridge
       f_full <= 0;
       mwr_copy_d <= 0;
       b_pend <= 0;
+      aq_rp <= 0;
+      aq_wp <= 0;
+      aq_cnt <= 0;
     end else begin
-      // Accept AW (address phase) - using registered handshake
-      if (aw_handshake_r && !host_mwr_aw_rcvd && !f_full) begin
-        f_addr <= aw_addr_r;
-        // QW count from awuser (at most 64 = 512 B, one TLP)
-        f_qws <= mwr_qws_in;
-        host_mwr_off <= mwr_off_in;
-        host_mwr_lastb <= 8'(mwr_last_in >> MLQ);
-        host_mwr_lastl <= 6'(mwr_last_in & 8'(MQ - 1));
+      // AW queue: push the registered AW unless the fill buffer takes it
+      // directly; awready while the queue, counting the AW being
+      // registered, has room
+      aq_cnt <= aq_cnt_n;
+      if (aq_push) aq_wp <= !aq_wp;
+      if (ld_q) aq_rp <= !aq_rp;
+      m_axi_awready <= (3'(aq_cnt_n) + 3'(m_axi_awvalid && m_axi_awready)) < 3'd2;
+
+      // The fill buffer takes the next write (QW count from awuser, at most
+      // 64 = 512 B, one TLP)
+      if (aw_ld) begin
+        f_qws <= aw_nx.qws;
+        host_mwr_off <= aw_nx.off;
+        host_mwr_lastb <= aw_nx.lastb;
+        host_mwr_lastl <= aw_nx.lastl;
         host_mwr_aw_rcvd <= 1;
         host_mwr_wbeat <= 0;
-      end
-
-      // Deassert awready on handshake
-      if (m_axi_awvalid && m_axi_awready && !host_mwr_aw_rcvd && !f_full) begin
-        m_axi_awready <= 0;
       end
 
       // Accept W beats - using registered handshake
@@ -833,7 +872,6 @@ module pcie_axi_bridge
         host_mwr_first_strb <= f_first_strb;
         host_mwr_last_strb <= f_last_strb;
         f_full <= 0;
-        m_axi_awready <= 1;
         m_axi_wready <= 1;
       end
       if (mwr_copy_d) host_mwr_pending <= 1;
@@ -913,7 +951,7 @@ module pcie_axi_bridge
   always_comb begin
     for (int i = 0; i < MAXB; i++) mwr_flat[i*64+:64] = host_mwr_buf[i];
   end
-  wire [4095:0] mwr_pay = mwr_start_hi ? {32'b0, mwr_flat[4095:32]} : mwr_flat;
+  wire [4095:0] mwr_pay = mwr_flat;  // already shifted at the copy
   wire [2:0] mwr_nbeats = 3'((10'(mwr_len_dw) + 10'd31) >> 5);  // 1..4 TLP beats
 
   // TX credits needed per source (one header credit each, data in 16 B)
@@ -1026,8 +1064,9 @@ module pcie_axi_bridge
 
           // Priority: BAR requests > Host MRd > Host MWr > MSI-X, except that
           // DMA gets the slot right after a BAR request (see dma_turn).
-          // While dma_block_r is set, rx_st_ready is low: no RX beat may be
-          // acted on (it is not taken and would run again later), so a
+          // While dma_block_r is set, rx_st_ready is low for a request: no
+          // request may be acted on (it is not taken and would run again
+          // later; CplD beats go to the read path, not here), so a
           // cycle with nothing to send idles. Up to v8 a dropped
           // dma_tx_pending fell through to the BAR branches here (and that
           // path, host_mrd_pending -> s_axi_awaddr, failed by 0.004 ns on
@@ -1088,9 +1127,12 @@ module pcie_axi_bridge
         // BAR Write: Host writes to FPGA via PCIe MWr
         //-------------------------------------------------------------
         TX_BAR_WR_ADDR: begin
+          // valid drops on ready; the state moves once both have dropped,
+          // from registers only (timing: 0x61 failed by 0.028 ns from the
+          // local RAM arbiter through top's BAR ready mux into tx_state)
           if (s_axi_awready) s_axi_awvalid <= 0;
           if (s_axi_wready) s_axi_wvalid <= 0;
-          if ((s_axi_awready || !s_axi_awvalid) && (s_axi_wready || !s_axi_wvalid)) begin
+          if (!s_axi_awvalid && !s_axi_wvalid) begin
             s_axi_bready <= 1;
             tx_state <= TX_BAR_WR_RESP;
           end
@@ -1109,8 +1151,9 @@ module pcie_axi_bridge
         // 64 B boundary (at most 16 DW each).
         //-------------------------------------------------------------
         TX_BAR_RD_ADDR: begin
-          if (s_axi_arready) begin
-            s_axi_arvalid <= 0;
+          // as TX_BAR_WR_ADDR: the state moves once arvalid has dropped
+          if (s_axi_arready) s_axi_arvalid <= 0;
+          if (!s_axi_arvalid) begin
             s_axi_rready <= 1;
             tx_state <= TX_BAR_RD_DATA;
           end
@@ -1394,7 +1437,12 @@ module pcie_axi_bridge
   assign tx_st_data  = tx_data_r;
 
   // Only accept new RX TLPs when in IDLE state and it is not DMA's turn
-  assign rx_st_ready = (tx_state == TX_IDLE) && !dma_block_r;
+  // A request (BAR MRd / MWr, or any header but a CplD with data) is taken
+  // only where TX_IDLE acts on it; CplD and data beats in any state (v8:
+  // up to 0x5B every beat waited for TX_IDLE, so each MRd sent stopped the
+  // CplD stream for about 2 of 18 cycles, H2C 14.1 GB/s). rx_st_req is a
+  // register in rx_seg_fifo, so rx_st_ready stays a function of registers.
+  assign rx_st_ready = ((tx_state == TX_IDLE) && !dma_block_r) || !rx_st_req;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) dma_block_r <= 1'b0;

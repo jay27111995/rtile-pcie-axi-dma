@@ -14,6 +14,13 @@ package bar0_regs_pkg;
   localparam logic [12:0] DMA_BURST_LEN = 13'h028;
   localparam logic [12:0] DMA_WB_ADDR = 13'h030;
   localparam logic [12:0] DMA_WB_SEQ = 13'h038;
+  localparam logic [12:0] DMA_PERF_BUSY = 13'h040;
+  localparam logic [12:0] DMA_PERF_SRC_WAIT = 13'h048;
+  localparam logic [12:0] DMA_PERF_SRC_HELD = 13'h050;
+  localparam logic [12:0] DMA_PERF_DST_W = 13'h058;
+  localparam logic [12:0] DMA_PERF_DST_AW = 13'h060;
+  localparam logic [12:0] DMA_PERF_RD_LIMIT = 13'h068;
+  localparam logic [12:0] DMA_PERF_DDR_LINES = 13'h070;
 
   // Local RAM
   localparam logic [15:0] BAR0_RAM_BASE = 16'h1000;

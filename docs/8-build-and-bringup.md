@@ -158,18 +158,18 @@ endpoint's node ([9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)).
 
 - [ ] **64 B AVX-512 BAR read** not retried on hardware since the RCB fix
       (v4); misaligned DMA refusal verified in simulation only
-- [ ] **AXI master sniffer entries 254-255 unreadable**: `DEPTH` 256, but
+- [x] **AXI master sniffer entries 254-255 unreadable**: `DEPTH` 256, but
       entry n sits at `0x040 + 32 n` in an 8 KB window (13 address bits),
-      so only entries 0-253 can be read (found writing the register map,
-      `regs/bar0.rdl`). Fix in v8: `DEPTH` 254 with the elaboration check
-      of `pcie_sniffer`
+      so only entries 0-253 could be read (found writing the register map,
+      `regs/bar0.rdl`). Fixed in v8 (from 0x61): `DEPTH` 254, and
+      `axi_sniffer` rejects more at elaboration, as `pcie_sniffer` does
 
 ### 8.6.2 Next steps
 
-1. **Engine pipelining (v8)**: H2C streaming (0x57 / 0x58, 14018 MB/s
-   with 64 reads) and C2H read-ahead (0x5B / 0x5C, 11732 MB/s) are done.
-   Next: RX beats taken while TX sends (H2C), a block RAM response FIFO
-   in `ddr_axi` for more lines in flight (C2H)
+1. **Engine pipelining (v8)**: H2C streaming, C2H read-ahead, CplDs in
+   every TX state, the block RAM DDR4 read FIFO and the bridge AW queue
+   are done (0x63: H2C 15939, C2H 19101 MB/s at 4 GB - 1). Next:
+   bidirectional traffic (both engines at once), a wider RX path (H2C)
    ([9.7.5](9-performance.md#975-phase-5-engine-pipelining-v8)). The
    limits of v7 and v8 are in [9.6](9-performance.md#96-efficiency-analysis)
 2. **DDR4 look-ahead**: ACT / PRE for later requests while the head waits

@@ -4,7 +4,7 @@
 // Memory Map (expanded 2024-12-12):
 //   PCIe Sniffer (0x2000-0x3FFF): 124 entries x 64 bytes
 //   AXI Slave Sniffer (0x4000-0x5FFF): 128 entries x 32 bytes
-//   AXI Master Sniffer (0x6000-0x7FFF): 256 entries x 32 bytes
+//   AXI Master Sniffer (0x6000-0x7FFF): 254 entries x 32 bytes
 //
 // Usage:
 //   ./dump_debug <device> [command] [args]
@@ -83,7 +83,7 @@
 #define AXI_MST_TRACE (AXI_MST_BASE + 0x040)
 #define AXI_MST_DEPTH                                                          \
   (BAR0_AXI_SNF_MST_TRACE_QWS /                                                \
-   4) // 254: entries 254-255 lie past the 8 KB window (docs 8.6.1)
+   4) // 254, the most that fit the 8 KB window (docs 8.6.1)
 #define AXI_MST_ENTRY_SIZE 32
 
 // Control bits (same for all sniffers)

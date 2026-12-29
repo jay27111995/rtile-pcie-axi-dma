@@ -33,7 +33,7 @@ def grouped(rows, series, title, ylabel, out, note, ylim, sub=None):
     groups = list(dict.fromkeys(r["group"] for r in rows))
     n = len(series)
     width = 0.8 / n
-    fig, ax = plt.subplots(figsize=(9, 4.8))
+    fig, ax = plt.subplots(figsize=(max(9, 1.15 * len(groups)), 4.8))
     for i, s in enumerate(series):
         xs, ys = [], []
         for gi, g in enumerate(groups):
@@ -74,7 +74,8 @@ def main():
                  "v5: 512 B TLPs": "64-bit, 0x2F", "v5: 256-bit": "512 B, 0x30",
                  "v5: 512-bit": "512 B, 0x2E", "v6: DDR4": "512-bit, 0x3E",
                  "v7: 32 reads": "512-bit, 0x4D", "v8: streaming": "512-bit, 0x57",
-                 "v8: C2H ahead": "512-bit, 0x5B"})
+                 "v8: C2H ahead": "512-bit, 0x5B", "v8: RX + DDR4": "512-bit, 0x5F",
+                 "v8: AW queue": "512-bit, 0x63"})
     grouped([r for r in rows if r["chart"] == "ddr"], ["sequencer", "controller"],
             "DDR4 path: bring-up sequencer (0x37) vs. controller (0x3C)", "MB/s (log scale)",
             "ddr.svg",
@@ -83,11 +84,13 @@ def main():
     grouped([r for r in rows if r["chart"] == "maxrd"], ["H2C", "C2H"],
             "DMA to / from DDR4, 16 MB: host reads in flight", "MB/s (log scale)",
             "maxrd.svg",
-            "9.4.12 / 9.4.14 / 9.4.15: dma_test ddr 16 MB x 10, polled, NUMA-pinned, Gen4 x16. "
-            "v8: H2C streams; C2H reads ahead from 0x5B.",
+            "9.4.12, 9.4.14-17: dma_test ddr 16 MB x 10, polled, NUMA-pinned, Gen4 x16. "
+            "v8: H2C streams; C2H reads ahead from 0x5B; 0x63 at 256 MB x 3.",
             (100, 50000),
             sub={"1 read": "0x41", "8 reads": "0x42", "16 reads": "0x47", "32 reads": "0x4D",
-                 "v8: 32 reads": "0x58", "v8: 64 reads": "0x57", "v8: C2H ahead": "64 reads, 0x5B"})
+                 "v8: 32 reads": "0x58", "v8: 64 reads": "0x57", "v8: C2H ahead": "64 reads, 0x5B",
+                 "v8: RX + DDR4": "64 reads, 0x5F",
+                 "v8: AW queue": "256 MB, 0x63"})
 
 
 if __name__ == "__main__":

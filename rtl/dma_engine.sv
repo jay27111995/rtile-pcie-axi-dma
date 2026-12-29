@@ -126,7 +126,10 @@ module dma_engine
     output logic irq_req,
 
     // H2C state for the debug registers (pcie_status 0x038)
-    output logic [63:0] h2c_dbg
+    output logic [63:0] h2c_dbg,
+
+    // DDR4 port (ddr_axi): lines to request, none allowed (perf counter)
+    input logic ddr_line_wait
 );
 
   //=========================================================================
@@ -245,6 +248,13 @@ module dma_engine
           8'(bar0_regs_pkg::DMA_BURST_LEN): s_axi_rdata <= {56'b0, burst_len_reg};
           8'(bar0_regs_pkg::DMA_WB_ADDR): s_axi_rdata <= wb_addr;
           8'(bar0_regs_pkg::DMA_WB_SEQ): s_axi_rdata <= {32'b0, wb_seq};
+          8'(bar0_regs_pkg::DMA_PERF_BUSY): s_axi_rdata <= 64'(perf[0]);
+          8'(bar0_regs_pkg::DMA_PERF_SRC_WAIT): s_axi_rdata <= 64'(perf[1]);
+          8'(bar0_regs_pkg::DMA_PERF_SRC_HELD): s_axi_rdata <= 64'(perf[2]);
+          8'(bar0_regs_pkg::DMA_PERF_DST_W): s_axi_rdata <= 64'(perf[3]);
+          8'(bar0_regs_pkg::DMA_PERF_DST_AW): s_axi_rdata <= 64'(perf[4]);
+          8'(bar0_regs_pkg::DMA_PERF_RD_LIMIT): s_axi_rdata <= 64'(perf[5]);
+          8'(bar0_regs_pkg::DMA_PERF_DDR_LINES): s_axi_rdata <= 64'(perf[6]);
           default: s_axi_rdata <= 64'hDEAD_DEAD;
         endcase
         s_axi_arready <= 0;
@@ -255,6 +265,42 @@ module dma_engine
         s_axi_rvalid  <= 0;
         s_axi_arready <= 1;
       end
+    end
+  end
+
+  //=========================================================================
+  // Performance counters (registers 0x40-0x70, v8): cycles of the last
+  // transfer, cleared by go, counted while an engine runs. The conditions
+  // are registered first, so the counters stay off the handshake paths.
+  // Source / destination by direction: H2C host R -> local W, C2H local R
+  // -> host W (the completion record runs after the engine, not counted).
+  //=========================================================================
+  logic h2c_rd_limit, c2h_rd_limit;
+  logic run_c2h;  // direction of the transfer being counted
+  logic [6:0] pc;  // registered conditions, perf[] order
+  logic [47:0] perf[7];
+  wire eng_busy = h2c_busy | c2h_busy;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      run_c2h <= 1'b0;
+      pc <= '0;
+      for (int i = 0; i < 7; i++) perf[i] <= '0;
+    end else begin
+      if (go) run_c2h <= dir;
+      pc[0] <= eng_busy;
+      pc[1] <= eng_busy && (run_c2h ? m_local_rready && !m_local_rvalid :
+                                      m_host_rready && !m_host_rvalid);
+      pc[2] <= eng_busy && (run_c2h ? m_local_rvalid && !m_local_rready :
+                                      m_host_rvalid && !m_host_rready);
+      pc[3] <= eng_busy && (run_c2h ? m_host_wvalid && !m_host_wready :
+                                      m_local_wvalid && !m_local_wready);
+      pc[4] <= eng_busy && (run_c2h ? m_host_awvalid && !m_host_awready :
+                                      m_local_awvalid && !m_local_awready);
+      pc[5] <= eng_busy && (run_c2h ? c2h_rd_limit : h2c_rd_limit);
+      pc[6] <= eng_busy && ddr_line_wait;
+      for (int i = 0; i < 7; i++)
+      if (go) perf[i] <= '0;
+      else perf[i] <= perf[i] + 48'(pc[i]);
     end
   end
 
@@ -414,7 +460,8 @@ module dma_engine
       .m_local_bresp,
       .m_local_bvalid,
       .m_local_bready,
-      .dbg(h2c_dbg)
+      .dbg(h2c_dbg),
+      .rd_limit(h2c_rd_limit)
   );
 
   //=========================================================================
@@ -460,7 +507,8 @@ module dma_engine
       .m_host_wready(m_host_wready && !wb_sel),
       .m_host_bresp,
       .m_host_bvalid(m_host_bvalid && !wb_sel),
-      .m_host_bready(c2h_bready)
+      .m_host_bready(c2h_bready),
+      .rd_limit(c2h_rd_limit)
   );
 
 endmodule
@@ -575,7 +623,9 @@ module dma_h2c
     output logic            m_local_bready,
 
     // State for the debug registers (pcie_status 0x038)
-    output logic [63:0] dbg
+    output logic [63:0] dbg,
+    // a chunk is ready but the reads in flight are at MAX_RD (perf counter)
+    output logic        rd_limit
 );
 
   localparam int Q = DW / 64;
@@ -1001,6 +1051,8 @@ module dma_h2c
     end
   end
 
+  assign rd_limit = istate == I_CALC_BEATS && inflight >= (LMR + 1)'(MAX_RD);
+
   // Debug: both state machines, reads in flight, chunk FIFO pointers and
   // the handshake signals of both ports
   assign dbg = {
@@ -1043,7 +1095,7 @@ module dma_c2h
   import rtile_pkg::*;
 #(
     parameter int DW  = 64,
-    parameter int LRD = 4    // local reads issued ahead
+    parameter int LRD = 8    // local reads issued ahead
 ) (
     input logic clk,
     input logic rst_n,
@@ -1085,7 +1137,11 @@ module dma_c2h
     input  logic            m_host_wready,
     input  logic [     1:0] m_host_bresp,
     input  logic            m_host_bvalid,
-    output logic            m_host_bready
+    output logic            m_host_bready,
+
+    // a chunk is ready but the reads in flight are at LRD or wait for the
+    // local target to change (perf counter)
+    output logic rd_limit
 );
 
   localparam int Q = DW / 64;
@@ -1511,6 +1567,9 @@ module dma_c2h
       endcase
     end
   end
+
+  assign rd_limit = istate == I_CALC_BEATS &&
+      !(inflight < (LLR + 1)'(LRD) && (inflight == '0 || rd_local[33] == ar_ddr_last));
 
   /* verilator lint_off UNUSEDSIGNAL */
   // m_local_rlast: the streamer counts R beats against the chunk's nb_l

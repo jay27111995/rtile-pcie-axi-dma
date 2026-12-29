@@ -116,7 +116,7 @@ out of date.
 | `0x1000-0x1FFF` | Local RAM | 4 KB on-chip RAM, also the DMA local target below local bit 33. |
 | `0x2000-0x3FFF` | PCIe sniffer | 124 x 64 B TLP trace (spec 5.1.3). |
 | `0x4000-0x5FFF` | AXI slave sniffer | 128 x 32 B trace of the BAR AXI port (spec 5.1.4). |
-| `0x6000-0x7FFF` | AXI master sniffer | 256 x 32 B trace of the DMA host port (spec 5.1.4); entries 254 and 255 lie past the 8 KB window and cannot be read (8.6.1). |
+| `0x6000-0x7FFF` | AXI master sniffer | 254 x 32 B trace of the DMA host port (spec 5.1.4), the most that fit the 8 KB window (DEPTH 256 up to v8 0x60 left entries 254-255 unreadable, 8.6.1). |
 | `0x8000-0x8FFF` | MSI-X | Table (4 vectors x 16 B) and PBA, PCIe 6.0 6.8.2 (spec 2.1.6). |
 | `0x9000-0x9FFF` | DDR4 | Status, single bursts, pattern test (spec 4.1.4). |
 | `0xA000-0xAFFF` | PCIe status | TX credits, CAPS and host read debug, read-only (spec 2.1.7). |

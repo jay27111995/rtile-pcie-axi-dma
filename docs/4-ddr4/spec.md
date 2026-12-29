@@ -55,7 +55,7 @@ flowchart TB
 | ECC | the 9th byte lane is written as 0 and not checked |
 | Channel comp1, RDIMM sockets | not connected |
 | Direct BAR access to DDR4 bytes | only 64 B bursts through registers (debug) or DMA |
-| Several writes in flight on the port, writes during reads | one write at a time; reads may follow each other (up to 4 bursts waiting, v8) but a write waits until all reads are done |
+| Several writes in flight on the port, writes during reads | one write at a time; reads may follow each other (up to 8 bursts waiting, v8) but a write waits until all reads are done |
 | Row address bit 16 | not decoded on this channel: 16 row bits, 8 GB (measured, `ddr sweep`) |
 
 ## 4.1.2 Parameters
@@ -83,9 +83,9 @@ Timing parameters of the controller (afi cycles, DDR4-2666 preset):
 - **Writes:** W beats are merged into 64 B lines; B is returned once the
   last line is queued (posted). A later read is queued behind the writes,
   so it sees their data.
-- **Reads:** the burst is split into lines, at most 16 in flight; data
+- **Reads:** the burst is split into lines, at most 32 in flight; data
   returns in order. The next read burst is taken once all lines of the
-  previous one are requested (up to 4 waiting), so their latency overlaps
+  previous one are requested (up to 8 waiting), so their latency overlaps
   (v8).
 - **Reset:** a core reset (vfio open) while the DDR4 side runs leaves no
   stale lines: both FIFO sides reset when either reset asserts; reads in
@@ -183,7 +183,7 @@ Build 0x3C, afi_clk 334.1 MHz (MB/s, NUMA-pinned host tool):
 | Path | Throughput |
 |------|------------|
 | Pattern test write / read + check, 1 MB - 8 GB | 19100 / 19150 (90 % of 21.3 GB/s) |
-| C2H from DDR4, 1 MB / 16 MB | 3135 / 3152 (equal to C2H from the local RAM); v8 with read-ahead (0x5B): 11163 / 11732 ([9.4.15](../9-performance.md#9415-design-v8-c2h-read-ahead-builds-0x59-0x5c)) |
+| C2H from DDR4, 1 MB / 16 MB | 3135 / 3152 (equal to C2H from the local RAM); v8 with read-ahead (0x5B): 11163 / 11732 ([9.4.15](../9-performance.md#9415-design-v8-c2h-read-ahead-builds-0x59-0x5c)); with 32 lines in flight (0x5F): 11775 / 15937, 16376 at 4 GB - 1 ([9.4.16](../9-performance.md#9416-design-v8-rx-in-every-tx-state-ddr4-reads-in-block-ram-builds-0x5d-0x60)); with the bridge AW queue (0x63): 19101 at 4 GB - 1, the channel's read rate ([9.4.17](../9-performance.md#9417-design-v8-c2h-at-the-ddr4-read-rate-builds-0x61-0x64)) |
 | H2C to DDR4, 1 MB / 16 MB | 628 / 625 (limited by one host read outstanding); v7 with 32 host reads in flight (0x4D): 9651 / 10062 ([9.4.12](../9-performance.md#9412-design-v7-host-reads-in-flight-builds-0x41-0x4d)) |
 | Single transfers of 256 MB - 4 GB - 1 (0x3E) | H2C 655-658, C2H 3139, byte-exact, also ending at the top of the 8 GB; 0x4D: H2C 10049-10105 |
 

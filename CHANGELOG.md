@@ -39,6 +39,42 @@
   response FIFO in registers failed timing (0x59 / 0x5A); 16 lines met.
 - Bridge: the BAR read "CplD ends here" compare is a register
   (`bar_rd_cpl`, timing 0x5A).
+- C2H: the `ddr_axi` read response FIFO is a block RAM
+  (`ddr_async_bfifo`, 64 deep, register output buffer; reads only crossed
+  entries), 32 lines in flight. Simulation, test 35: 14.8 -> 13.8 cycles
+  per 512 B.
+- H2C: the bridge takes CplD and data beats in every TX state; only
+  requests wait for `TX_IDLE`. `rx_seg_fifo` stores a per-segment
+  "request header" bit (`out_req` -> `top` / bridge `rx_st_req`), so
+  `rx_st_ready` stays a function of registers. Simulation, 4 KB H2C at
+  512 bits (test 34): 167 -> 153 cycles. The testbenches hold an RX beat
+  until it is taken.
+- Bridge R queue: 3 entries, room checked from registers only, `rvalid`
+  from a flop (0x5E failed by 0.012 ns with the same-cycle pop counted).
+- Hardware (16 MB x 10, NUMA-pinned): 0x5F (64 reads) H2C 15760 MB/s
+  (15941 at 4 GB - 1, the RX path's 16 GB/s), C2H 15937 MB/s (16376 at
+  4 GB - 1); 0x60 (32 reads) H2C 13491 / 14553, C2H 14716 / 16343.
+- DMA performance counters (registers 0x40-0x70, MAS 3.2.2.5): busy
+  cycles, source wait / held, destination W / AW stalls, reads in flight
+  at their limit, DDR4 port out of line credits; per transfer, printed by
+  `dma_test ddr` with `DMA_TEST_PERF=1` and by `tb_rtile` test 35.
+- Bridge AW queue (2 entries): the next write's geometry is loaded when the
+  fill buffer is copied out, so its W beats follow without the AW gap.
+  Simulation, C2H 64 KB: 13.8 -> 12.9 cycles per 512 B (the simulated DDR4
+  line rate). C2H reads ahead 8 chunks (`LRD`), `ddr_axi` keeps 8 bursts
+  pending (`RPD`).
+- Bridge BAR path: AR / AW / W state moves on the dropped valid
+  (registers), the MWr payload shift done at the fill -> TX copy (timing,
+  0x61).
+- Hardware (NUMA-pinned): 0x63 (64 reads) C2H 19101 MB/s at 4 GB - 1, the
+  DDR4 read rate (0x5F: 16376), H2C 15939; 0x64 (32 reads) C2H 19104, H2C
+  14558. Perf counters, 256 MB: C2H 13.4 cycles per 512 B (DDR4 bound),
+  H2C 16.0 (RX path bound).
+- AXI master sniffer: 254 entries (256 left entries 254-255 outside the
+  8 KB window); `axi_sniffer` rejects a `DEPTH` that does not fit.
+- `fpga/axi_bridge_hw.sv`: `` `timescale `` and `` `default_nettype `` on
+  separate lines again (a formatter had joined them; Quartus accepted it,
+  the Verilator build of `sim_server` did not).
 - Build 0x4F: v7 RTL with the generated register decode, hardware-checked
   (same as 0x4D).
 - Register map as a single source: `regs/bar0.rdl` (SystemRDL) ->

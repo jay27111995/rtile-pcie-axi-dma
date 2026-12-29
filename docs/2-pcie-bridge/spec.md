@@ -89,7 +89,7 @@ PBA at 4352 (`0x8800`).
 
 | Group | Signals | Notes |
 |-------|---------|-------|
-| RX | `rx_st_hdr[127:0]`, `rx_st_data[255:0]`, `sop`, `eop`, `hvalid`, `dvalid`, `bar[2:0]`, `rx_st_ready` | one segment beat per cycle out of `rx_seg_fifo`; a TLP longer than one segment is a header beat followed by data-only beats |
+| RX | `rx_st_hdr[127:0]`, `rx_st_data[255:0]`, `sop`, `eop`, `hvalid`, `dvalid`, `bar[2:0]`, `rx_st_req`, `rx_st_ready` | one segment beat per cycle out of `rx_seg_fifo`; a TLP longer than one segment is a header beat followed by data-only beats; `rx_st_req`: the beat is a header other than a CplD with data (v8) |
 | TX | `tx_st_hdr[127:0]`, `tx_st_data[1023:0]`, `sop`, `eop`, `hvalid`, `dvalid`, `tx_st_ready` | one 1024-bit beat per handshake into `tx_rl_adapter`; a TLP is 1..4 beats |
 | Credits | `rx_*crdt_*`, `tx_*crdt_*` | R-Tile credit interfaces (UG-20316 4.3.1.2), handled by `rtile_crdt` |
 | Status | `link_up`, `ltssm_state` | completer ID is re-captured after a link down |
@@ -187,8 +187,9 @@ device and function 0. Re-captured after a link down.
 - 3DW header below 4 GB, 4DW above; up to 128 DW (4 TX beats).
 - B is returned once the last TX beat has been handed to the adapter
   (posted: no completion from the host).
-- Two writes in the bridge (v8): the next AW and its W beats are taken
-  once the previous write has moved to the TX buffer, while it is sent.
+- Writes in the bridge (v8): one being sent, one being filled, and up to
+  two more AWs taken ahead; the next write's W beats are taken once the
+  previous write has moved to the TX buffer, while it is sent.
   W beats must follow their AW (a W beat before its AW is registered is
   not taken). B responses come in AW order.
 
@@ -269,8 +270,9 @@ and infinite CPL credits (`dma_test credits`).
 - After a BAR request is served while DMA TLPs are waiting, the next slot
   goes to DMA (`rx_st_ready` is held low for that cycle), so back-to-back
   BAR polling cannot starve DMA.
-- While the TX side sends a TLP, `rx_st_ready` is low and RX beats wait in
-  `rx_seg_fifo`, CplDs included.
+- While the TX side sends a TLP, requests (`rx_st_req`) wait in
+  `rx_seg_fifo`; CplD and data beats are taken in every state (v8; up to
+  0x5D they waited too).
 - One TLP at a time leaves the bridge, in the order chosen; the IP keeps
   that order for posted TLPs, which gives data -> record -> MSI-X.
 
@@ -280,6 +282,6 @@ and infinite CPL credits (`dma_test credits`).
 |------|-------|
 | BAR read, 8 B, round trip | about 0.8 us host wall clock ([9](../9-performance.md)) |
 | Host read (512 B MRd) completion latency | about 0.8 us: the H2C limit with one read in flight (`MAX_RD` = 1, about 630 MB/s); 32 reads in flight: 10062 MB/s at 16 MB (0x4D); v8 streaming: 13210 / 14018 MB/s with 32 / 64 reads (0x58 / 0x57) |
-| RX | CplD beats are taken only while TX is in `TX_IDLE` (`rx_st_ready`): about 2 cycles per MRd sent, the likely H2C limit at 64 reads (about 14.2 GB/s, [9.4.14](../9-performance.md#9414-design-v8-h2c-streaming-builds-0x51-0x58)) |
+| RX | one 256-bit segment per cycle (16 GB/s): H2C 15941 MB/s at 4 GB - 1 with 64 reads (0x5F). Up to 0x5D CplD beats were taken only while TX idled: about 2 cycles per MRd sent, the H2C limit at 64 reads (14.1 GB/s, [9.4.14](../9-performance.md#9414-design-v8-h2c-streaming-builds-0x51-0x58)) |
 | TX | one TLP of up to 512 B per 1-4 core cycles |
-| Host writes (C2H) | two MWr in the bridge (fill and TX buffer, v8); C2H from DDR4 11732 MB/s at 16 MB (0x5B) |
+| Host writes (C2H) | MWr fill and TX buffer plus a 2-entry AW queue (v8); C2H from DDR4 11732 MB/s at 16 MB (0x5B), 15937 MB/s (0x5F), 19101 MB/s at 4 GB - 1 (0x63, the DDR4 read rate) |

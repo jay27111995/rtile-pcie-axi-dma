@@ -2,13 +2,15 @@
 # chart dma4k: 4 KB DMA, write-back completion, 9.4.8.2 (2026-12-19, one
 #   method and day; 32 B / 128 B TLPs on the 64-bit build via burst_len 4 / 16,
 #   the TLP sizes of v3 / v4), MB/s = 4096 B / time. v6 / v7: same method
-#   on 0x3E / 0x4D (9.4.13, 2026-12-28); v8 on 0x57 / 0x5B (9.4.14 / 9.4.13, 2026-12-29).
+#   on 0x3E / 0x4D (9.4.13, 2026-12-28); v8 on 0x57 / 0x5B / 0x5F / 0x63 (9.4.13, 2026-12-29).
 # chart ddr: DDR4 path, 1 MB DMA transfers and the 8 GB pattern test,
 #   0x37 (9.4.11, appendix C) and 0x3C (9.4.11).
 # chart maxrd: DMA to / from DDR4, 16 MB x 10, polled, 1 / 8 / 16 / 32 host
 #   reads in flight, 0x41 / 0x42 / 0x47 / 0x4D (9.4.12, 2026-12-28); v8 streaming
-#   with 32 / 64 reads, 0x58 / 0x57 (9.4.14), and C2H read-ahead, 0x5B
-#   (9.4.15, 2026-12-29).
+#   with 32 / 64 reads, 0x58 / 0x57 (9.4.14), C2H read-ahead, 0x5B
+#   (9.4.15), RX in every TX state and DDR4 reads in block RAM, 0x5F
+#   (9.4.16), bridge AW queue, 0x63 (9.4.17, 2026-12-29; 256 MB x 3, the
+#   16 MB x 10 runs vary by up to 10 %).
 chart,group,label,build,direction,mbps
 dma4k,v3: 32 B TLPs,v3: 32 B TLPs,0x2F,H2C,52.7
 dma4k,v3: 32 B TLPs,v3: 32 B TLPs,0x2F,C2H,648
@@ -28,6 +30,10 @@ dma4k,v8: streaming,v8: H2C streaming 64 reads,0x57,H2C,2148
 dma4k,v8: streaming,v8: H2C streaming 64 reads,0x57,C2H,3087
 dma4k,v8: C2H ahead,v8: and C2H read-ahead,0x5B,H2C,2156
 dma4k,v8: C2H ahead,v8: and C2H read-ahead,0x5B,C2H,3168
+dma4k,v8: RX + DDR4,v8: and RX / DDR4 read fixes,0x5F,H2C,2156
+dma4k,v8: RX + DDR4,v8: and RX / DDR4 read fixes,0x5F,C2H,3151
+dma4k,v8: AW queue,v8: and the bridge AW queue,0x63,H2C,2148
+dma4k,v8: AW queue,v8: and the bridge AW queue,0x63,C2H,3127
 ddr,Pattern write,Pattern test write 8 GB,0x37,sequencer,753
 ddr,Pattern write,Pattern test write 8 GB,0x3C,controller,19100
 ddr,Pattern read + check,Pattern test read + check 8 GB,0x37,sequencer,565
@@ -50,3 +56,7 @@ maxrd,v8: 64 reads,v8 streaming 64 host reads in flight,0x57,H2C,14018
 maxrd,v8: 64 reads,v8 streaming 64 host reads in flight,0x57,C2H,3150
 maxrd,v8: C2H ahead,v8 64 host reads in flight and C2H read-ahead,0x5B,H2C,14061
 maxrd,v8: C2H ahead,v8 64 host reads in flight and C2H read-ahead,0x5B,C2H,11732
+maxrd,v8: RX + DDR4,v8 64 host reads in flight and RX / DDR4 read fixes,0x5F,H2C,15760
+maxrd,v8: RX + DDR4,v8 64 host reads in flight and RX / DDR4 read fixes,0x5F,C2H,15937
+maxrd,v8: AW queue,v8 64 host reads in flight and the bridge AW queue (256 MB x 3),0x63,H2C,15663
+maxrd,v8: AW queue,v8 64 host reads in flight and the bridge AW queue (256 MB x 3),0x63,C2H,19093

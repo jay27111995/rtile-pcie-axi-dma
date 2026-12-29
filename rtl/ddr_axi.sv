@@ -5,12 +5,13 @@
 // bits (64..1024) into 64 B line requests for the sequencer in ddr_test
 // (afi_clk), through two asynchronous FIFOs:
 //   request  core -> afi: {write, line, data 512, byte mask 64}
-//   response afi -> core: read data of one line, in request order
+//   response afi -> core: read data of one line, in request order (block
+//            RAM, ddr_async_bfifo)
 // Writes: W beats are merged into the line they belong to (byte mask from
 // wstrb); a line is queued when the burst leaves it or ends; B is returned
 // once the last line is queued (reads queue behind it, so a later read
 // sees the data). Reads: the lines covering the burst are queued (at most
-// RD_MAX in flight, the response FIFO depth) and sliced into R beats.
+// RD_MAX in flight, within the response FIFO depth) and sliced into R beats.
 // Writes one at a time; a read burst is taken while the previous one's R
 // beats still leave, once all its lines are queued (v8: C2H reads ahead;
 // up to v7 each burst waited for the previous one's last R beat, so every
@@ -63,7 +64,9 @@ module ddr_axi #(
     output logic [ 63:0] req_mask,
     input  logic         rsp_push,
     input  logic [511:0] rsp_data,
-    output logic         port_rst_n    // afi side: port out of reset
+    output logic         port_rst_n,   // afi side: port out of reset
+    // core side: lines to request, none allowed (DMA perf counter)
+    output logic         line_wait
 );
 
   //===========================================================================
@@ -85,11 +88,11 @@ module ddr_axi #(
   // Lines per beat (DW > 512) and beats per line (DW < 512)
   localparam int LPB = (DW > 512) ? DW / 512 : 1;
   localparam int LLPB = (LPB > 1) ? $clog2(LPB) : 1;
-  // Lines in flight (response FIFO depth). 32 gave 13.8 instead of 14.8
-  // cycles per 512 B for C2H in simulation, but the 32 x 512-bit register
-  // FIFO and its read mux failed core timing by 0.159 ns (0x59, 64 host
-  // reads); a block RAM FIFO would be the way to more
-  localparam int RD_MAX = 16;
+  // Lines in flight. 16 (a register FIFO) limited C2H to 11.7 GB/s on
+  // 0x5B; 32 in registers failed core timing by 0.159 ns (0x59), so the
+  // response FIFO is a block RAM (ddr_async_bfifo, depth 2**RSP_LD)
+  localparam int RD_MAX = 32;
+  localparam int RSP_LD = 6;
   localparam int REQ_W = 1 + 27 + 512 + 64;
 
   //===========================================================================
@@ -123,21 +126,18 @@ module ddr_axi #(
   assign req_valid = !req_empty;
   assign {req_write, req_line, req_data, req_mask} = req_rdata;
 
+  // Response FIFO in block RAM (never full: lines in flight <= RD_MAX <=
+  // its depth)
   logic rsp_pop, rsp_empty;
   logic [511:0] rsp_line;
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic rsp_full, rsp_afull;  // never full: reads in flight <= RD_MAX = depth
-  /* verilator lint_on UNUSEDSIGNAL */
-  ddr_async_fifo #(
+  ddr_async_bfifo #(
       .W (512),
-      .LD(4)
+      .LD(RSP_LD)
   ) u_rsp (
       .wclk(afi_clk),
       .wrst_n(ars_n),
       .wr(rsp_push),
       .wdata(rsp_data),
-      .full(rsp_full),
-      .afull(rsp_afull),
       .rclk(clk),
       .rrst_n(crs_n),
       .rd(rsp_pop),
@@ -172,17 +172,18 @@ module ddr_axi #(
   logic [26:0] rq_line;  // next line to queue
   logic [26:0] rq_end;  // last line of the burst
   logic rq_done;
-  logic [4:0] inflight;  // lines queued and not yet consumed
+  logic [6:0] inflight;  // lines queued and not yet consumed
   // Next read bursts, taken while the current one's R beats leave: their
   // lines are queued at once (rq_*), their beats follow the current ones.
   // RPD deep: one pending burst of 8 lines did not cover the DDR4 latency
   // (simulation, 512 bits: the DMA port had a request 64 % of the time)
-  localparam int RPD = 4;
+  localparam int RPD = 8;
+  localparam int LRP = $clog2(RPD);
   logic [32:0] rp_ra[RPD];
   logic [8:0] rp_beats[RPD];
-  logic [1:0] rp_wp, rp_rp;
-  logic [2:0] rp_cnt;
-  wire rp_v = rp_cnt != 3'd0;
+  logic [LRP-1:0] rp_wp, rp_rp;
+  logic [LRP:0] rp_cnt;
+  wire rp_v = rp_cnt != '0;
   logic [LLPB-1:0] rl;  // DW > 512: lines of the current beat collected
   // DW > 512: lines of the R beat collected so far (512 bits for DW 1024)
   localparam int RCW = (DW > 512) ? DW - 512 : 512;
@@ -217,14 +218,15 @@ module ddr_axi #(
   // queued, no burst pending), and the request-side state after this cycle
   wire ar_take = (ast == A_R) && s_axi_arvalid && s_axi_arready;
   logic rq_done_n;
-  logic [2:0] rp_cnt_n;
+  logic [LRP:0] rp_cnt_n;
   // Read line request (A_R), on its own: rq_line / rq_done / inflight use it
   // instead of req_wr_c, whose W-side term put s_axi_wready -> rq_done on a
   // timing path (0x4C, -0.192 ns; masked by ast, but not for timing)
-  wire rd_req_c = (ast == A_R) && !rq_done && !req_afull && inflight < 5'(RD_MAX);
+  wire rd_req_c = (ast == A_R) && !rq_done && !req_afull && inflight < 7'(RD_MAX);
+  assign line_wait = (ast == A_R) && !rq_done && !rd_req_c;
   assign rq_done_n = ar_take ? 1'b0 : (rq_done || (rd_req_c && rq_line == rq_end));
   wire rp_pop = (ast == A_R) && rbeats == 9'd0 && rp_v;
-  assign rp_cnt_n = rp_cnt + 3'(ar_take) - 3'(rp_pop);
+  assign rp_cnt_n = rp_cnt + (LRP + 1)'(ar_take) - (LRP + 1)'(rp_pop);
   // A line at the head of the response FIFO can be used for an R beat
   wire r_take = (ast == A_R) && !rsp_empty && (!s_axi_rvalid || s_axi_rready) && rbeats != 0;
   // DW > 512: the line completes a beat
@@ -307,7 +309,7 @@ module ddr_axi #(
       rl            <= '0;
     end else begin
       // Lines in flight: + queued read, - consumed response
-      inflight <= inflight + 5'(rd_req_c) - 5'(rsp_pop);
+      inflight <= inflight + 7'(rd_req_c) - 7'(rsp_pop);
       case (ast)
         A_IDLE: begin
           if (s_axi_awvalid && s_axi_awready) begin
@@ -399,7 +401,7 @@ module ddr_axi #(
             rp_wp   <= rp_wp + 1'b1;
           end
           rp_cnt <= rp_cnt_n;
-          s_axi_arready <= rq_done_n && rp_cnt_n < 3'(RPD);
+          s_axi_arready <= rq_done_n && rp_cnt_n < (LRP + 1)'(RPD);
           // Response side: beats of the current burst, then the oldest
           // pending one (rbeats = 0: all beats of the current burst taken)
           if (rp_pop) begin
@@ -544,4 +546,95 @@ module ddr_async_fifo #(
   end
   assign empty = rgray == wq_sync;
   assign rdata = xmem[rbin[LD-1:0]];
+endmodule
+
+//-----------------------------------------------------------------------------
+// ddr_async_bfifo - dual-clock FIFO with block RAM storage, show-ahead
+// output from registers (v8: the DDR4 read response FIFO, deeper than a
+// register FIFO can be at 500 MHz: 32 x 512 bits in registers failed by
+// 0.159 ns on 0x59).
+// Storage bmem (block RAM): written on wclk; read on rclk with a registered
+// address, only for entries whose write pointer has already crossed (2
+// rclk flops), so a read never sees an entry being written (build 0x35: a
+// show-ahead read of a block RAM at the write position returned stale
+// lines). The RAM output goes into a 2-entry register buffer (ob); rdata
+// is its head, a register. Reads are issued while the buffer, counting the
+// read in progress, has room. No write-side flow control: the writer
+// keeps entries in use (RAM + buffer) at or below 2**LD + 2.
+//-----------------------------------------------------------------------------
+module ddr_async_bfifo #(
+    parameter int W  = 512,
+    parameter int LD = 6     // log2 RAM depth
+) (
+    input  logic         wclk,
+    input  logic         wrst_n,
+    input  logic         wr,
+    input  logic [W-1:0] wdata,
+    input  logic         rclk,
+    input  logic         rrst_n,
+    input  logic         rd,
+    output logic [W-1:0] rdata,
+    output logic         empty
+);
+  (* ramstyle = "M20K" *) logic [W-1:0] bmem[2**LD];
+  logic [LD:0] wbin, wgray, rbin, rgray;
+  logic [LD:0] wq_meta, wq_sync;  // wgray in the rclk domain
+
+  function automatic logic [LD:0] b2g(input logic [LD:0] b);
+    return b ^ (b >> 1);
+  endfunction
+
+  // Write side
+  always_ff @(posedge wclk) if (wr) bmem[wbin[LD-1:0]] <= wdata;
+  always_ff @(posedge wclk or negedge wrst_n) begin
+    if (!wrst_n) begin
+      wbin  <= '0;
+      wgray <= '0;
+    end else if (wr) begin
+      wbin  <= wbin + 1'b1;
+      wgray <= b2g(wbin + 1'b1);
+    end
+  end
+
+  // Read side: RAM read of entry rbin (crossed) into q, one cycle later
+  // into the output buffer
+  wire ram_empty = rgray == wq_sync;
+  logic [W-1:0] q;
+  logic q_v;  // q holds a RAM read issued last cycle
+  logic [W-1:0] ob[2];
+  logic [1:0] ob_cnt;
+  wire pop = rd && ob_cnt != 2'd0;
+  // room after this cycle's pop for the read in progress and a new one
+  wire ram_rd = !ram_empty && (3'(ob_cnt) + 3'(q_v) - 3'(pop) < 3'd2);
+  always_ff @(posedge rclk) if (ram_rd) q <= bmem[rbin[LD-1:0]];
+  always_ff @(posedge rclk or negedge rrst_n) begin
+    if (!rrst_n) begin
+      rbin    <= '0;
+      rgray   <= '0;
+      wq_meta <= '0;
+      wq_sync <= '0;
+      q_v     <= 1'b0;
+      ob_cnt  <= '0;
+    end else begin
+      wq_meta <= wgray;
+      wq_sync <= wq_meta;
+      q_v     <= ram_rd;
+      if (ram_rd) begin
+        rbin  <= rbin + 1'b1;
+        rgray <= b2g(rbin + 1'b1);
+      end
+      ob_cnt <= ob_cnt + 2'(q_v) - 2'(pop);
+    end
+  end
+  // Output buffer as a shift register: head ob[0], q goes to the first free
+  // entry after this cycle's pop (no reset: data only)
+  always_ff @(posedge rclk) begin
+    if (pop) ob[0] <= ob[1];
+    if (q_v) begin
+      if (ob_cnt - 2'(pop) == 2'd0) ob[0] <= q;
+      else ob[1] <= q;
+    end
+  end
+  assign rdata = ob[0];
+  assign empty = ob_cnt == 2'd0;
 endmodule

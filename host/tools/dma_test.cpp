@@ -801,6 +801,27 @@ static int test_ddr(pcie::Device &dev, uint32_t size, int iters) {
     uint64_t st = bar.read64(DMA_STATUS);
     if (!done) // also for C2H: the bridge and DDR side are shared
       dump_rd_debug(bar);
+    if (done && getenv("DMA_TEST_PERF")) {
+      // Perf counters of this transfer (v8 builds; older ones read
+      // 0xDEADDEAD): cycles while an engine ran, then each stall as a
+      // share of them
+      static const struct {
+        uint32_t off;
+        const char *name;
+      } pr[] = {{BAR0_DMA_PERF_SRC_WAIT, "src wait (rready, no rvalid)"},
+                {BAR0_DMA_PERF_SRC_HELD, "src held (rvalid, no rready)"},
+                {BAR0_DMA_PERF_DST_W, "dst W stall"},
+                {BAR0_DMA_PERF_DST_AW, "dst AW stall"},
+                {BAR0_DMA_PERF_RD_LIMIT, "reads in flight at limit"},
+                {BAR0_DMA_PERF_DDR_LINES, "DDR4 port out of lines"}};
+      uint64_t busy = bar.read64(BAR0_DMA_PERF_BUSY);
+      printf("  perf %s: %lu cycles (%.1f per 512 B)", c2h ? "C2H" : "H2C",
+             (unsigned long)busy, busy * 512.0 / size);
+      for (const auto &p : pr)
+        printf(", %s %.1f %%", p.name,
+               busy ? 100.0 * bar.read64(p.off) / busy : 0.0);
+      printf("\n");
+    }
     bar.write64(DMA_CTRL, 0);
     if (!done || (st & 4)) {
       printf("  [X] %s: %s (status 0x%lx)\n", c2h ? "C2H" : "H2C",

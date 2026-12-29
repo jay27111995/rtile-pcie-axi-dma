@@ -11,6 +11,7 @@ How the DDR4 block is built. External behavior is in the
 | `ddr_test` | `rtl/ddr_test.sv` | core + afi | BAR registers, job engine, request mux, result registers |
 | `ddr_axi` | `rtl/ddr_axi.sv` | core + afi | DMA AXI port to 64 B line requests; request and response FIFOs |
 | `ddr_async_fifo` | `rtl/ddr_axi.sv` | both | dual-clock FIFO, gray pointers, register storage |
+| `ddr_async_bfifo` | `rtl/ddr_axi.sv` | both | dual-clock FIFO, gray pointers, block RAM storage with a register output buffer (read response, v8) |
 | `ddr4_ctrl` | `rtl/ddr4_ctrl.sv` | afi | DDR4 command scheduler on the AFI |
 
 ```mermaid
@@ -168,11 +169,11 @@ counter.
   a line is queued when the burst leaves it or ends; B after the last line
   is queued.
 - **Reads:** the lines covering the burst are queued (at most `RD_MAX` =
-  16 in flight, the response FIFO depth); returned lines are sliced into R
+  32 in flight, the response FIFO depth); returned lines are sliced into R
   beats (`DW` <= 512) or collected (`DW` = 1024).
 - **Reads ahead (v8):** the request side (`rq_line` / `rq_end` /
   `rq_done`) takes the next AR once all lines of the newest burst are
-  queued; up to `RPD` = 4 bursts wait in a queue (`rp_ra`, `rp_beats`)
+  queued; up to `RPD` = 8 bursts (4 up to 0x61) wait in a queue (`rp_ra`, `rp_beats`)
   for the response side (`ra`, `rbeats`), which loads the next one as soon
   as all beats of the current burst are taken. Back to `A_IDLE` (writes
   accepted again) after the last beat of the last burst. Up to v7 each
@@ -180,11 +181,19 @@ counter.
   paid the full read latency (C2H 3.15 GB/s). Simulation, C2H 64 KB at
   512 bits (`tb_rtile` test 35): one pending burst gave 22 cycles per
   512 B (the DMA port had a request 64 % of the afi cycles), 4 pending
-  with 16 lines in flight 14.8. 32 lines gave 13.8, but the 32 x 512-bit
-  register FIFO failed core timing (0x59); a block RAM FIFO would be the
-  way to more lines.
+  with 16 lines in flight 14.8, with 32 13.8 (48: no further gain, the
+  controller keeps 24 reads in flight). 32 lines in a register FIFO failed
+  core timing (0x59), so the response FIFO is a block RAM since 0x5D.
 - Request FIFO entries: `{write, line[26:0], data[511:0], mask[63:0]}`,
-  depth 16; response FIFO: 512-bit lines, depth 16.
+  depth 16 (registers, `ddr_async_fifo`).
+- Response FIFO (`ddr_async_bfifo`): 512-bit lines, 64 deep in M20K, plus
+  a 2-entry register buffer. The RAM is read with a registered address
+  only for entries whose write pointer has already crossed (2 core
+  flops), so a read never meets an entry being written (build 0x35: a
+  block RAM read at the write position returned stale lines, which is why
+  the FIFOs were registers). The RAM output goes into the register buffer;
+  `rdata` / `empty` come from it. No flow control on the write side: the
+  lines in flight (at most `RD_MAX`) fit.
 - The request FIFO write is registered (the FIFO sits by the EMIF);
   `afull` (fewer than 4 entries free) is registered from the next write
   pointer and leaves room for the registered write, the one decided now

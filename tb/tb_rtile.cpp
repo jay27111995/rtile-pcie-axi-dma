@@ -55,9 +55,12 @@ struct RxBeat {
   bool hvalid = false, dvalid = false, sop = false, eop = false;
 };
 std::deque<RxBeat> rx_beats;
-// Beats queued / driven onto the RX port so far (in queue order; the DUT
-// takes a driven beat at the next edge)
-static uint64_t rx_pushed = 0, rx_driven = 0;
+// Beats queued / taken by the DUT so far (in queue order). The beat on the
+// RX port stays there until the DUT takes it (rx_st_ready at the edge):
+// since v8 rx_st_ready depends on the beat (rx_st_req), CplD and data beats
+// are taken in any state, requests only while the bridge's TX idles.
+static uint64_t rx_pushed = 0, rx_taken = 0;
+static bool rx_on_bus = false;
 
 // Host completion splitting for DMA reads (rtile::split_completions policy):
 // 0 = at every 64 B RCB boundary, 1 = random RCB multiples, 2 = whole request
@@ -236,6 +239,10 @@ static void drive_rx(const RxBeat &b) {
   dut->rx_st_eop = b.eop;
   dut->rx_st_hvalid = b.hvalid;
   dut->rx_st_dvalid = b.dvalid;
+  // a header other than a CplD with data (as rx_seg_fifo decodes it)
+  uint32_t dw0 = b.hdr[3];
+  bool cpld = ((dw0 >> 24) & 0x1F) == 0x0A && ((dw0 >> 29) & 0x2);
+  dut->rx_st_req = b.hvalid && b.sop && !cpld;
 }
 
 // Accept the TX beat presented this cycle (valid && ready at the edge)
@@ -300,6 +307,7 @@ void tick() {
   dut->clk = 0;
   dut->eval();
   tx_accept();
+  bool rx_take = rx_on_bus && dut->rx_st_ready; // taken at this edge
   if (trace && vcd_on)
     trace->dump(tstep * 10 + 1);
   afi_steps(2);
@@ -310,12 +318,16 @@ void tick() {
   cycle++;
 
   host_read_step();
-  // Present the next completion beat only when the bridge accepts it
-  if (!rx_beats.empty() && dut->rx_st_ready) {
+  if (rx_take) {
+    rx_on_bus = false;
+    rx_taken++;
+  }
+  // Present the next beat once the one on the bus is taken
+  if (!rx_on_bus && !rx_beats.empty()) {
     drive_rx(rx_beats.front());
     rx_beats.pop_front();
-    rx_driven++;
-  } else if (dut->rx_st_ready) {
+    rx_on_bus = true;
+  } else if (!rx_on_bus) {
     drive_rx(RxBeat());
   }
 }
@@ -325,9 +337,8 @@ void tick() {
 void rx_send(const RxBeat &b) {
   rx_beats.push_back(b);
   uint64_t id = ++rx_pushed;
-  while (rx_driven < id)
+  while (rx_taken < id)
     tick();
-  tick(); // the edge that consumes it
 }
 
 void send_mwr(uint32_t addr, uint64_t data) {
@@ -598,6 +609,7 @@ int main(int argc, char **argv) {
   dut->rx_st_hvalid = 0;
   dut->rx_st_dvalid = 0;
   dut->rx_st_bar = 0;
+  dut->rx_st_req = 0;
   dut->tx_st_ready = 1;
   dut->tx_hcrdt_init = 0;
   dut->tx_hcrdt_update = 0;
@@ -2337,6 +2349,22 @@ test13:
         }
       }
       ok &= check_tlps("C2H rate");
+      // Perf counters (DMA 0x40-0x70): the transfer's busy cycles, every
+      // stall count at most that
+      {
+        uint64_t pbusy = bar_read(0x40);
+        static const char *pn[6] = {"src wait", "src held", "dst W",
+                                    "dst AW",   "rd limit", "DDR lines"};
+        bool pok = pbusy > 0 && (int)pbusy <= cyc;
+        printf("    perf: busy %lu", (unsigned long)pbusy);
+        for (int i = 0; i < 6; i++) {
+          uint64_t v = bar_read(0x48 + 8 * i);
+          pok &= v <= pbusy;
+          printf(", %s %.1f %%", pn[i], pbusy ? 100.0 * v / pbusy : 0.0);
+        }
+        printf("%s\n", pok ? "" : "  [X] perf counters");
+        ok &= pok;
+      }
       // DDR4: one 64 B line per afi cycle (1.5 core cycles); the DMA side
       // DW / 8 B per cycle plus about 6 cycles per 512 B MWr (the bridge
       // takes the next AW once the previous write is in its buffer). Up to

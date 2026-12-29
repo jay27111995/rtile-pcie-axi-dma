@@ -8,7 +8,7 @@ How the sniffers are built. Registers and entry formats are in the
 | Module | File | Storage |
 |--------|------|---------|
 | `pcie_sniffer` | `rtl/pcie_sniffer.sv` | `trace_ram[DEPTH]` x 512 bits (M20K), `DEPTH` = 124 (at most 124 fit the 8 KB window; checked at elaboration) |
-| `axi_sniffer` | `rtl/axi_sniffer.sv` | `trace_ram[DEPTH]` x 256 bits (M20K), `DEPTH` = 128 (slave) / 256 (master) |
+| `axi_sniffer` | `rtl/axi_sniffer.sv` | `trace_ram[DEPTH]` x 256 bits (M20K), `DEPTH` = 128 (slave) / 254 (master, the most that fit the 8 KB window; an elaboration check rejects more) |
 | timestamp | `rtl/top.sv` | 32-bit counter on `rst_n_core` |
 
 Each sniffer has its own reset chain (`rst_n_pcie_snf`, `rst_n_axi_snf`)

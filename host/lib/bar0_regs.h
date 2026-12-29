@@ -36,6 +36,27 @@
 #define BAR0_DMA_WB_SEQ 0x0038u
 #define BAR0_DMA_WB_SEQ_COUNT_LSB 0
 #define BAR0_DMA_WB_SEQ_COUNT_WIDTH 32
+#define BAR0_DMA_PERF_BUSY 0x0040u
+#define BAR0_DMA_PERF_BUSY_CYCLES_LSB 0
+#define BAR0_DMA_PERF_BUSY_CYCLES_WIDTH 48
+#define BAR0_DMA_PERF_SRC_WAIT 0x0048u
+#define BAR0_DMA_PERF_SRC_WAIT_CYCLES_LSB 0
+#define BAR0_DMA_PERF_SRC_WAIT_CYCLES_WIDTH 48
+#define BAR0_DMA_PERF_SRC_HELD 0x0050u
+#define BAR0_DMA_PERF_SRC_HELD_CYCLES_LSB 0
+#define BAR0_DMA_PERF_SRC_HELD_CYCLES_WIDTH 48
+#define BAR0_DMA_PERF_DST_W 0x0058u
+#define BAR0_DMA_PERF_DST_W_CYCLES_LSB 0
+#define BAR0_DMA_PERF_DST_W_CYCLES_WIDTH 48
+#define BAR0_DMA_PERF_DST_AW 0x0060u
+#define BAR0_DMA_PERF_DST_AW_CYCLES_LSB 0
+#define BAR0_DMA_PERF_DST_AW_CYCLES_WIDTH 48
+#define BAR0_DMA_PERF_RD_LIMIT 0x0068u
+#define BAR0_DMA_PERF_RD_LIMIT_CYCLES_LSB 0
+#define BAR0_DMA_PERF_RD_LIMIT_CYCLES_WIDTH 48
+#define BAR0_DMA_PERF_DDR_LINES 0x0070u
+#define BAR0_DMA_PERF_DDR_LINES_CYCLES_LSB 0
+#define BAR0_DMA_PERF_DDR_LINES_CYCLES_WIDTH 48
 
 // Local RAM: 4 KB on-chip RAM, also the DMA local target below local bit 33.
 #define BAR0_RAM_BASE 0x1000u
@@ -104,8 +125,9 @@
 #define BAR0_AXI_SNF_SLV_TRACE 0x4040u
 #define BAR0_AXI_SNF_SLV_TRACE_QWS 512
 
-// AXI master sniffer: 256 x 32 B trace of the DMA host port (spec 5.1.4);
-// entries 254 and 255 lie past the 8 KB window and cannot be read (8.6.1).
+// AXI master sniffer: 254 x 32 B trace of the DMA host port (spec 5.1.4), the
+// most that fit the 8 KB window (DEPTH 256 up to v8 0x60 left entries 254-255
+// unreadable, 8.6.1).
 #define BAR0_AXI_SNF_MST_BASE 0x6000u
 #define BAR0_AXI_SNF_MST_COMMON 0x6000u
 #define BAR0_AXI_SNF_MST_COMMON_CONTROL_OFS 0x0u

@@ -24,8 +24,16 @@
 // Assumption (matches the UG examples): the data on a segment belongs to the
 // TLP whose header is on that segment if hvalid is set, else to the TLP in
 // progress. Occupancy and ready count segments, as before.
+//
+// out_req (v8): the beat at the output is a header other than a CplD with
+// data (a request the core must handle in its TX idle state). Decoded per
+// segment when it enters the lanes and kept in the entry, so it is a
+// register at the output: the core may take CplD and data beats in any
+// state, and out_ready stays a function of registers.
 //-----------------------------------------------------------------------------
-module rx_seg_fifo #(
+module rx_seg_fifo
+  import rtile_pkg::*;
+#(
     parameter int RL         = 27,   // R-Tile RX readyLatency
     // 256 entries per lane (4 lanes) and rx_ready down at half: 128 cycles
     // of 4 segments may still arrive. 0x4A (32 host reads in flight) with
@@ -56,12 +64,13 @@ module rx_seg_fifo #(
     output logic         out_eop,
     output logic         out_dvalid,
     output logic [  2:0] out_bar,
+    output logic         out_req,     // header beat other than CplD (register)
 
     output logic overflow  // sticky, should never be set
 );
 
-  // {hvalid, bar, dvalid, eop, sop, data, hdr}
-  localparam int EW = 128 + 256 + 1 + 1 + 1 + 3 + 1;  // entry width
+  // {req, hvalid, bar, dvalid, eop, sop, data, hdr}
+  localparam int EW = 128 + 256 + 1 + 1 + 1 + 3 + 1 + 1;  // entry width
   localparam int AW = $clog2(LANE_DEPTH);
   localparam int TOTAL = 4 * LANE_DEPTH;
   localparam int RESERVE = 4 * (RL + MARGIN);
@@ -80,11 +89,24 @@ module rx_seg_fifo #(
   // Stage 0: register R-Tile inputs (they come from far away on the die)
   //===========================================================================
   logic [3:0] v0;
-  logic [EW-1:0] e0[4];
+  logic [EW-2:0] e0[4];  // registered segments
+  logic [EW-1:0] e0x[4];  // with the req bit
 
   always_ff @(posedge clk) begin
     for (int i = 0; i < 4; i++)
     e0[i] <= {in_hvalid[i], in_bar[i], in_dvalid[i], in_eop[i], in_sop[i], in_data[i], in_hdr[i]};
+  end
+  // req bit from the registered segment (the R-Tile inputs come from far)
+  always_comb begin
+    for (int i = 0; i < 4; i++)
+    e0x[i] = {
+      e0[i][390] && e0[i][384] && !(hdr_type(
+        e0[i][127:0]
+      ) == 5'b01010 && has_data(
+        hdr_fmt(e0[i][127:0])
+      )),
+      e0[i]
+    };
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -121,8 +143,8 @@ module rx_seg_fifo #(
 
   always_ff @(posedge clk) begin
     for (int l = 0; l < 4; l++) begin
-      wd1[l] <= e0[0];
-      for (int i = 0; i < 4; i++) if (v0[i] && ((wr_lane + pre[i]) == 2'(l))) wd1[l] <= e0[i];
+      wd1[l] <= e0x[0];
+      for (int i = 0; i < 4; i++) if (v0[i] && ((wr_lane + pre[i]) == 2'(l))) wd1[l] <= e0x[i];
     end
   end
 
@@ -247,5 +269,6 @@ module rx_seg_fifo #(
   assign out_eop = out_d[385] && pop;
   assign out_dvalid = out_d[386] && pop;
   assign out_bar = out_d[389:387];
+  assign out_req = out_d[391] && out_v;
 
 endmodule

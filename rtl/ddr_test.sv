@@ -109,6 +109,7 @@ module ddr_test #(
     output logic            s_dma_rlast,
     output logic            s_dma_rvalid,
     input  logic            s_dma_rready,
+    output logic            s_dma_line_wait, // DMA perf counter (ddr_axi)
 
     // EMIF status (asynchronous)
     input logic pll_locked,
@@ -421,7 +422,8 @@ module ddr_test #(
       .req_mask     (port_mask),
       .rsp_push     (port_push),
       .rsp_data     (rsp_data),
-      .port_rst_n
+      .port_rst_n,
+      .line_wait    (s_dma_line_wait)
   );
 
   //===========================================================================

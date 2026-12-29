@@ -67,12 +67,29 @@ public:
       tick();
   }
 
+  // Hold the request beat driven on rx_st_* (rx_st_req = 1) until the DUT
+  // takes it: rx_st_ready depends on the beat (v8: CplD and data beats are
+  // taken in any state, requests only while TX idles)
+  void rx_request_taken() {
+    dut->rx_st_req = 1;
+    for (int t = 0; t < 10000; t++) {
+      dut->clk = 0;
+      dut->eval();
+      bool taken = dut->rx_st_ready;
+      tick();
+      if (taken)
+        break;
+    }
+    dut->rx_st_req = 0;
+  }
+
   void reset() {
     dut->rst_n = 0;
     dut->rx_st_hvalid = 0;
     dut->rx_st_dvalid = 0;
     dut->rx_st_sop = 0;
     dut->rx_st_eop = 0;
+    dut->rx_st_req = 0;
     dut->tx_st_ready = 1;
     // Clear header and data
     for (int i = 0; i < 4; i++)
@@ -116,7 +133,7 @@ public:
     dut->rx_st_sop = 1;
     dut->rx_st_eop = 1;
     dut->rx_st_bar = 0;
-    tick();
+    rx_request_taken();
     dut->rx_st_hvalid = 0;
     dut->rx_st_dvalid = 0;
     dut->rx_st_sop = 0;
@@ -145,7 +162,7 @@ public:
     dut->rx_st_sop = 1;
     dut->rx_st_eop = 1;
     dut->rx_st_bar = 0;
-    tick();
+    rx_request_taken();
     dut->rx_st_hvalid = 0;
     dut->rx_st_sop = 0;
     dut->rx_st_eop = 0;

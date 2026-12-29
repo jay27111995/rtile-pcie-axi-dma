@@ -146,6 +146,13 @@ since a beat can be partly used.
 | `0x028` | `burst_len` | RW | 0x40 | [7:0] `qws`: maximum chunk size in QWs, clamped to 1..64 |
 | `0x030` | `wb_addr` | RW | 0x0 | [63:0] `addr`: host address of the 8-byte completion record |
 | `0x038` | `wb_seq` | RO | 0x0 | [31:0] `count`: finished transfers (refused starts included), wraps after 2^32 |
+| `0x040` | `perf_busy` | RO | 0x0 | [47:0] `cycles`: cycles an engine ran |
+| `0x048` | `perf_src_wait` | RO | 0x0 | [47:0] `cycles`: the engine waits for source data (rready, no rvalid) |
+| `0x050` | `perf_src_held` | RO | 0x0 | [47:0] `cycles`: the engine holds source data back (rvalid, no rready: W queue full) |
+| `0x058` | `perf_dst_w` | RO | 0x0 | [47:0] `cycles`: destination W stalled (wvalid, no wready) |
+| `0x060` | `perf_dst_aw` | RO | 0x0 | [47:0] `cycles`: destination AW stalled (awvalid, no awready) |
+| `0x068` | `perf_rd_limit` | RO | 0x0 | [47:0] `cycles`: the read issuer has a chunk ready but its reads in flight are at the limit (H2C MAX_RD, C2H LRD) or wait for the local target to change |
+| `0x070` | `perf_ddr_lines` | RO | 0x0 | [47:0] `cycles`: the DDR4 port (ddr_axi) has lines to request but its lines in flight are at RD_MAX or the request FIFO is full |
 
 <!-- /regs:dma -->
 
@@ -308,6 +315,9 @@ Software should wait for completion before writing any register.
 | H2C 4 KB, host to local RAM, streaming (v8), 64 reads | 0x57 | 1.91 us | 2148 MB/s |
 | C2H 1 MB - 4 GB, DDR4 to host, read-ahead (v8) | 0x5B | 0.085-0.090 ms per MB | 11163-11759 MB/s |
 | C2H 4 KB, local RAM to host, read-ahead (v8) | 0x5B | 1.29 us | 3168 MB/s |
+| H2C 1 MB - 4 GB, host to DDR4, CplDs in every TX state (v8), 64 reads | 0x5F | 0.063-0.082 ms per MB | 12251-15941 MB/s |
+| C2H 1 MB - 4 GB, DDR4 to host, 32 DDR4 lines in flight (v8) | 0x5F | 0.061-0.085 ms per MB | 11775-16376 MB/s |
+| C2H 1 MB - 4 GB, DDR4 to host, bridge AW queue (v8) | 0x63 | 0.052-0.084 ms per MB | 11925-19101 MB/s |
 
 Completion latency, 4 KB H2C (0x2E): polling 6.79 us, record 6.70 us,
 interrupt 10.08 us.
@@ -317,6 +327,7 @@ interrupt 10.08 us.
 | Limit | Cause |
 |-------|-------|
 | H2C | `MAX_RD` = 1: one host read outstanding, each 512-byte chunk waits about 0.8 us for the host's completions (about 630 MB/s). 8 / 16 / 32 reads in flight: 3801 / 6993 / 10062 MB/s at 16 MB (0x42 / 0x47 / 0x4D, [9.4.12](../9-performance.md#9412-design-v7-host-reads-in-flight-builds-0x41-0x4d)); at 32 the one chunk buffer, which serialised R beats and local writes, was the limit. v8 streams: 13210 / 14018 MB/s with 32 / 64 reads (0x58 / 0x57, [9.4.14](../9-performance.md#9414-design-v8-h2c-streaming-builds-0x51-0x58)); at 64 the bridge's RX path, which takes beats only while TX idles, is the likely limit |
-| DDR4 paths | the controller sustains 19.1 GB/s ([4.1](../4-ddr4/spec.md)); C2H from DDR4 with read-ahead (v8, 0x5B) 11732 MB/s at 16 MB, likely limited by the 16 lines in flight of the DMA port ([9.4.15](../9-performance.md#9415-design-v8-c2h-read-ahead-builds-0x59-0x5c)) |
+| DDR4 paths | the controller sustains 19.1 GB/s ([4.1](../4-ddr4/spec.md)); C2H from DDR4 with read-ahead 11732 MB/s on 0x5B (16 lines in flight), 16376 MB/s at 4 GB - 1 on 0x5F (32 lines, [9.4.16](../9-performance.md#9416-design-v8-rx-in-every-tx-state-ddr4-reads-in-block-ram-builds-0x5d-0x60)); with the bridge AW queue 19101 MB/s on 0x63, the DDR4 read rate ([9.4.17](../9-performance.md#9417-design-v8-c2h-at-the-ddr4-read-rate-builds-0x61-0x64)) |
+| H2C, 64 reads (0x5F) | the bridge's RX path, one 256-bit segment per cycle (16 GB/s): 15941 MB/s at 4 GB - 1 |
 | C2H 4 KB | fixed start and completion cost of about 1 us per transfer |
 | Link | PCIe Gen4 x16 (host limit), ~31.5 GB/s per direction before TLP overhead |

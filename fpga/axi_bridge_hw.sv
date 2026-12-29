@@ -9,7 +9,9 @@
 // flight `DMA_MAX_RD (1..64, default 1), set per build by build_fpga.sh
 // (VERILOG_MACRO) or +define+ in simulation.
 //-----------------------------------------------------------------------------
-`timescale 1ps / 1ps `default_nettype none
+`timescale 1ps / 1ps
+// (own line: verible joins the two directives, Verilator rejects that)
+`default_nettype none
 `ifndef DMA_DATA_W
 `define DMA_DATA_W 512
 `endif
@@ -174,6 +176,7 @@ module axi_bridge_hw (
   logic rx_sop, rx_eop, rx_hvalid, rx_dvalid;
   logic [2:0] rx_bar;
   logic       core_rx_ready;
+  logic       rx_req;  // head beat is a request header (register)
   logic       rx_fifo_overflow;
 
   rx_seg_fifo #(
@@ -197,6 +200,7 @@ module axi_bridge_hw (
       .out_eop   (rx_eop),
       .out_dvalid(rx_dvalid),
       .out_bar   (rx_bar),
+      .out_req   (rx_req),
       .overflow  (rx_fifo_overflow)
   );
 
@@ -308,6 +312,7 @@ module axi_bridge_hw (
       .rx_st_hvalid(rx_hvalid),
       .rx_st_dvalid(rx_dvalid),
       .rx_st_bar   (rx_bar),
+      .rx_st_req   (rx_req),
       .rx_st_ready (core_rx_ready),
 
       // TX TLP

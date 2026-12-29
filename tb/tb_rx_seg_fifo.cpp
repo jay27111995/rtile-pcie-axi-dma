@@ -149,6 +149,15 @@ static Result run(int mode, uint64_t cycles, int ready_pct) {
       if (ok && first)
         ok = dut->out_hdr[0] == hdr_word(e, 0) &&
              dut->out_hdr[3] == hdr_word(e, 3);
+      // out_req: a header other than a CplD with data (DW0 = hdr word 3)
+      if (ok) {
+        uint32_t dw0 = hdr_word(e, 3);
+        bool cpld = ((dw0 >> 24) & 0x1F) == 0x0A && ((dw0 >> 29) & 0x2);
+        ok = (bool)dut->out_req == (first && !cpld);
+        if (!ok && r.errors < 5)
+          printf("    ERROR cycle %lu: out_req %d, expected %d\n", cycle,
+                 dut->out_req, first && !cpld);
+      }
       if (!ok) {
         if (r.errors < 5)
           printf("    ERROR cycle %lu: got hdr0 0x%x data0 0x%x hv%d sop%d "

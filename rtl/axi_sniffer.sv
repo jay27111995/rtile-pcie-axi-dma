@@ -82,6 +82,13 @@ module axi_sniffer #(
 
   localparam PTR_W = $clog2(DEPTH);
 
+  // The trace (entry n at 0x040 + 32 n) must fit the 8 KB BAR window: at
+  // most 254 entries (DEPTH 256 put entries 254-255 at 0x2000+, unreadable;
+  // docs 8.6.1)
+  initial begin
+    if (DEPTH > 254) $error("axi_sniffer: DEPTH %0d does not fit the 8 KB window (max 254)", DEPTH);
+  end
+
   //=========================================================================
   // State registers
   //=========================================================================

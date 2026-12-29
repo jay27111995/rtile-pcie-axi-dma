@@ -131,7 +131,7 @@ DMA datapath width, see [3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)):
     MSI-X message; at most 1.25 x max(1024 lines x 1.5 cycles (one line
     per afi cycle), 128 MWr x (512 / (W / 8) + 6)) + 300. The v7 engine
     (66.7 cycles per 512 B at 512 bits) and reads ahead with one pending
-    DDR4 burst (22) fail it; v8: 14.8
+    DDR4 burst (22) fail it; v8: 13.8 (14.8 with 16 lines in flight)
 
 Host read model: `TB_CPL_LAT=<cycles>`, `TB_CPL_JIT=<cycles>` and
 `TB_CPL_REORDER=1` delay every host read and let the host send the CplDs

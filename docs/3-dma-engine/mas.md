@@ -62,6 +62,26 @@ The host write port is shared by the C2H engine and the record:
 `awuser` 1 QW). The record only starts after the engine is done, so the
 two never overlap. The host read port belongs to H2C only.
 
+### 3.2.2.5 Performance counters
+
+Registers 0x40-0x70 (spec 3.1.4): cycles of the last transfer, cleared by
+`go`, counted while an engine runs (`h2c_busy | c2h_busy`). Each condition
+is registered first (`pc`), then added into a 48-bit counter, so the
+counters stay off the handshake paths. Source and destination follow the
+direction latched at `go`:
+
+| Counter | H2C | C2H |
+|---------|-----|-----|
+| `perf_src_wait` | host R: `rready && !rvalid` | local R |
+| `perf_src_held` | host R: `rvalid && !rready` (W queue full) | local R |
+| `perf_dst_w` | local W: `wvalid && !wready` | host W |
+| `perf_dst_aw` | local AW: `awvalid && !awready` | host AW |
+| `perf_rd_limit` | read issuer has a chunk, `inflight` = `MAX_RD` | `inflight` = `LRD`, or waits for the local target to change |
+| `perf_ddr_lines` | `ddr_axi` has lines to request but none allowed (`RD_MAX` or request FIFO full) | same |
+
+`dma_test <dev> ddr` prints them with `DMA_TEST_PERF=1`; `tb_rtile` test
+35 prints them and checks each is at most the busy count.
+
 ## 3.2.3 Chunking (`dma_chunk`)
 
 ### 3.2.3.1 The limits
@@ -253,7 +273,7 @@ descriptors.
 ### 3.2.5.1 State machines
 
 The mirror of H2C (3.2.4.1) with the sides swapped: the **read issuer**
-sends one local read (AR) per chunk, up to `LRD` = 4 ahead; the
+sends one local read (AR) per chunk, up to `LRD` = 8 ahead (4 up to 0x61); the
 **planner** takes the chunks in the same order and sends each chunk's
 host write request (AW, one MWr); the **streamer** turns the chunk's
 local R beats into host W beats as they arrive. Up to v7 (and build
@@ -315,11 +335,11 @@ stateDiagram-v2
 
 ### 3.2.5.2 Local read
 
-- One AR per chunk (`arlen` = local beats - 1), up to `LRD` = 4 in flight
+- One AR per chunk (`arlen` = local beats - 1), up to `LRD` = 8 in flight
   (`inflight`: + AR handshake, - the chunk's last R beat).
 - The local RAM takes the next AR after the previous burst's last R beat.
 - The DDR4 port (`ddr_axi`) takes the next AR once all lines of the
-  previous one are requested, up to 4 bursts pending, 16 lines in flight
+  previous one are requested, up to 8 bursts pending, 32 lines in flight
   ([4.2](../4-ddr4/mas.md)): the DDR4 read latency overlaps between chunks.
 
 ### 3.2.5.3 Host write
@@ -327,12 +347,16 @@ stateDiagram-v2
 - One AW per chunk, then its W beats; the bridge turns the first and last
   QW strobes into the MWr's First / Last DW BE
   ([2.1.5.2](../2-pcie-bridge/spec.md#2152-writes-aw--w---mwr---b)).
-- The bridge has a fill and a TX buffer (2.2.5): it takes the next AW once
-  the previous write is copied to the TX buffer, about 6 cycles after its
-  last W beat, while TX sends the previous MWr.
-- Simulation, 64 KB from DDR4 (`tb_rtile` test 35): 14.8 cycles per 512 B
-  at 512 bits (v7: 66.7); 4 KB from the local RAM (test 34): 127 cycles
-  (v7: 279).
+- The bridge has a fill and a TX buffer and takes AWs ahead (2.2.5): the
+  next write's W beats follow the previous one's while TX sends the
+  previous MWr.
+- Simulation, 64 KB from DDR4 (`tb_rtile` test 35): 12.9 cycles per 512 B
+  at 512 bits, the simulated DDR4 line rate (v7: 66.7; 14.8 with 16 lines
+  in flight, 0x5B; 13.8 without the bridge's AW queue, 0x61). The DMA perf
+  counters (3.2.2.5) show the steps: before the AW queue the engine's AW
+  waited 76 % of the transfer, after it the engine waits for DDR4 data
+  (36 %) and `ddr_axi` for line credits. 4 KB from the local RAM (test
+  34): 127 cycles (v7: 279).
 
 ## 3.2.6 Datapath
 
@@ -453,5 +477,5 @@ One clock (the 500 MHz core clock), asynchronous active-low reset
 | Widths 64-1024 | `DMA_W=<w> ./run.sh` (all tests) | 64, 256, 512 hardware-verified |
 | Read-ahead: `MAX_RD` reads in flight, byte-exact with reordered completions | `tb_rtile` 33; `DMA_RD=<n> ./run.sh` with `TB_CPL_LAT` / `TB_CPL_JIT` / `TB_CPL_REORDER` (all tests) | 0x42 (8), 0x47 (16), 0x4D (32 reads): `dma_test all`, offsets 1-7, `ddr` 4 KB - 4 GB - 1; 0x4D 16 KB - 16 MB x 10 each |
 | H2C streaming (v8): R beats to W beats, lane shift, tail beat, B counted | `tb_rtile` 22-33 byte-exact at all lane shifts, 34 (rate; the v7 engine fails it) | 0x51 / 0x58 (32 reads), 0x53 / 0x57 (64 reads): `dma_test all`, H2C / C2H offsets 1-7, `ddr` 16 KB - 16 MB 5 / 5 each, 4 KB - 4 GB - 1 |
-| C2H read-ahead and streaming (v8): local reads ahead, R beats to W beats, one target at a time, B counted | `tb_rtile` 22-33 byte-exact, 34 (4 KB local RAM, printed), 35 (64 KB from DDR4, rate bound; the v7 engine fails it) | 0x5B (64 reads) / 0x5C (32 reads): `dma_test all`, C2H offsets 1-7, `ddr` 16 KB - 16 MB 5 / 5 each, 4 KB - 4 GB - 1, also at offset 1 to the top of the 8 GB |
+| C2H read-ahead and streaming (v8): local reads ahead, R beats to W beats, one target at a time, B counted | `tb_rtile` 22-33 byte-exact, 34 (4 KB local RAM, printed), 35 (64 KB from DDR4, rate bound, perf counters; the v7 engine fails it) | 0x5B / 0x5F / 0x63 (64 reads), 0x5C / 0x60 / 0x64 (32 reads): `dma_test all`, C2H offsets 1-7, `ddr` 16 KB - 16 MB 5 / 5 each, 4 KB - 4 GB - 1, also at offset 1 to the top of the 8 GB |
 | DDR4 local port (bit 33) | `tb_rtile` 32, 35 | `dma_test ddr` 1 B - 64 MB |

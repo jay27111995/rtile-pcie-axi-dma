@@ -11,7 +11,7 @@ built is in the [micro-architecture](mas.md).
 |---------|--------|------|---------|------|
 | PCIe | `pcie_sniffer` | `0x2000-0x3FFF` | 124 x 64 B | RX TLPs out of `rx_seg_fifo` (header beats) and TX TLPs into `tx_rl_adapter` (first beat) |
 | AXI slave | `axi_sniffer` | `0x4000-0x5FFF` | 128 x 32 B | the bridge's BAR AXI port (all BAR accesses) |
-| AXI master | `axi_sniffer` | `0x6000-0x7FFF` | 256 x 32 B | the DMA engine's host port (lowest 64-bit lane) |
+| AXI master | `axi_sniffer` | `0x6000-0x7FFF` | 254 x 32 B | the DMA engine's host port (lowest 64-bit lane) |
 
 Common behavior:
 - Capture runs between `start` and `stop`; it stops by itself when the

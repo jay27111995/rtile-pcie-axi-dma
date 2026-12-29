@@ -50,14 +50,29 @@ flowchart LR
   flight and lost CplDs; a lane is 10 M20Ks up to 512 entries, so the
   depth costs no M20K.
 - `overflow` (sticky) is visible in the debug registers (spec 2.1.7).
+- `out_req` (v8): the output beat is a header other than a CplD with
+  data. Decoded per segment from the stage 0 registers and stored in the
+  entry (392 bits), so it is a register at the output.
 
 ### 2.2.2.2 Decode
 
 The header beat is decoded combinationally (`rx_is_mrd`, `rx_is_mwr`,
 `rx_is_cpld`, address, length, tag, byte enables). BAR MRd / MWr are
-consumed by the TX state machine in `TX_IDLE` (so the bridge takes a new
-BAR request only when idle: `rx_st_ready = (tx_state == TX_IDLE) &&
-!dma_block_r`). CplDs go to the host read path.
+consumed by the TX state machine in `TX_IDLE`; CplDs go to the host read
+path, which does not need the TX machine:
+
+```systemverilog
+rx_st_ready = ((tx_state == TX_IDLE) && !dma_block_r) || !rx_st_req;
+```
+
+`rx_st_req` is `out_req` of `rx_seg_fifo` (a register), so `rx_st_ready`
+stays a function of registers. A request waits in the FIFO until TX
+idles; CplD and data-only beats are taken in every state. Data-only beats
+of a request TLP (a BAR MWr longer than one segment) are taken and
+ignored, as before. Up to 0x5D every beat waited for `TX_IDLE`: each MRd
+sent stopped the CplD stream for about 2 cycles of 18 per 512 B (H2C 14.1
+GB/s). Simulation, 4 KB H2C at 512 bits (`tb_rtile` test 34): 167 -> 153
+cycles, the RX path's minimum being 128.
 
 ## 2.2.3 BAR path
 
@@ -136,7 +151,7 @@ the R side needs no lane rotation.
 ### 2.2.4.3 CplD write pipeline
 
 A CplD beat carries up to 4 QWs (256 bits) and counts only when taken
-(`rx_st_ready`; while TX sends, the beat waits in `rx_seg_fifo`).
+(`rx_st_ready`; since v8 CplD beats are taken in every TX state, 2.2.2.2).
 
 - Stage R: every taken beat that may belong to a CplD is registered (tag
   as one-hot `cr_oh`, EOP, data, and the QW counts from Length: header
@@ -166,7 +181,7 @@ enough.
 ### 2.2.4.4 R beats
 
 Beat `rk` of slot `ret_ptr` is fetched from the RAM once `s_done` reaches
-the QWs it needs (`r_need_r`) and the output and skid registers have room (counting
+the QWs it needs (`r_need_r`) and the 3-entry R queue has room (counting
 the fetch whose data arrives this cycle). The head slot's `s_sent`,
 `s_done`, QWs, lane and last beat are copied into registers (`h_*`) every
 cycle and `r_need_r` is registered for the next beat, so the fetch
@@ -174,10 +189,14 @@ decision uses no slot mux (timing, build 0x40). After the head moves,
 `h_fresh` blocks the fetch for 2 cycles until the copies and `r_need_r`
 belong to the new head; a copy one cycle old is safe because `s_done` only
 grows while a slot is the head. The RAM output goes one cycle later into
-an output register (`r_out_*`), or into a skid register (`r_sk_*`) when
-the output register stays full; `m_axi_rvalid` / `rdata` / `rlast` come
-straight from the output register (timing, 0x52: the 2-entry queue's read
-mux into the DMA W queue failed by 0.054 ns). `rid` is constant: the order
+the R queue, a 3-entry shift register (`rq_d`, `rq_l`); `m_axi_rdata` /
+`rlast` come straight from its head and `rvalid` from a flop (`rq_v`).
+The room check uses registers only (queued + arriving < 3), so the DMA
+engine's `rready` does not reach the fetch decision; with 3 entries one
+beat per cycle still leaves. History: 0x52 replaced a 2-entry queue with
+a read mux (into the DMA W queue, -0.054 ns) by output + skid registers
+and counted the same cycle's pop; 0x5E failed by 0.012 ns on that pop
+(`rvalid && rready` -> fetch -> `ret_ptr`). `rid` is constant: the order
 of R beats is the order of ARs.
 
 - **R rate:** the fetch counts the beat popped in the same cycle as free
@@ -195,11 +214,20 @@ of R beats is the order of ARs.
   with a fixed lane per entry; the first and last QW strobes are kept.
 - When the last beat is in (`mwr_fill_done`), `f_full` is set. Once the
   **TX buffer** (`host_mwr_buf`) is free, the fill buffer, address, QWs and
-  strobes are copied into it in one cycle (`mwr_copy`), `awready` /
-  `wready` return and the next write fills while TX sends this one (v8;
-  up to v7 the next AW waited for this write's B). `host_mwr_pending`
-  rises 2 cycles after the copy, when `mwr_ok_r` (registered from the new
-  QW count) belongs to the new write.
+  strobes are copied into it in one cycle (`mwr_copy`), `wready` returns
+  and the next write fills while TX sends this one (v8; up to v7 the next
+  AW waited for this write's B). `host_mwr_pending` rises 2 cycles after
+  the copy, when `mwr_ok_r` (registered from the new QW count) belongs to
+  the new write.
+- **AW queue** (v8, from 0x62): AWs are taken ahead into a 2-entry queue of
+  their geometry (address, QWs, first lane, last beat and lane), with
+  `awready` while it has room. The fill buffer loads the next write's
+  geometry in the cycle it is copied out (`mwr_copy`), or as soon as an AW
+  arrives when it is free (directly from the registered AW when the queue
+  is empty), so the next write's W beats follow without waiting for their
+  AW to be registered. Up to 0x61 the next AW was taken only after the
+  copy: about 14 cycles per 512 B, C2H 16.4 GB/s on 0x5F; simulation
+  (test 35) showed the engine's AW stalled 76 % of the time.
 - `TX_HOST_MWR` builds the MWr from the TX buffer: length from the first
   to the last DW with an enabled byte (`mwr_len_dw`), First / Last DW BE
   from the kept strobes, payload shifted down one DW when the first DW is
@@ -224,7 +252,7 @@ the registered `dma_block_r` holds `rx_st_ready` low for one `TX_IDLE`
 cycle and that slot goes to DMA. Registered so that `rx_st_ready` and the
 `TX_IDLE` decision use only flops; both see the same stale value, so an
 RX beat is never accepted and then dropped. While `dma_block_r` is set,
-`TX_IDLE` acts on no RX beat (it is not taken): it sends the DMA TLP, or
+`TX_IDLE` acts on no request (it is not taken; CplD beats still flow): it sends the DMA TLP, or
 idles if the DMA work is no longer sendable (credits). Up to build 0x50 it
 fell through to the BAR branches then, and the beat would have run twice.
 
@@ -299,13 +327,14 @@ ready).
 |----------|----------------|
 | AR / AW / W handshakes registered before use | 500 MHz, wide buses |
 | Credit checks registered, worst-case need | 0x1E -0.576 ns |
-| `rx_st_ready` from registers only (`dma_block_r`) | 0x25 path groups |
+| `rx_st_ready` from registers only (`dma_block_r`, `rx_st_req` from `rx_seg_fifo`) | 0x25 path groups |
 | Read buffer in host-lane order, CplD write stage with per-bank select computed a cycle ahead | 0x2A routing congestion at 512 bits |
 | CplD stage data / pointer / mask loaded every cycle, only `cplw_valid` qualified | 0x28 -0.071 ns |
 | Wide data registers without reset | 0x23 recovery -0.072 ns |
 | TX adapter `not_full` register, free slot written every cycle | 0x3D -0.010 ns |
 | R fetch from head-slot copies, `r_need` registered; R queue in registers | 0x40 -0.342 ns, 0x3F -0.080 ns |
 | Per-slot `s_next` / `s_done` adds (one-hot enables), `cpl_q` add on use, R output + skid registers, BAR B handshake registered | 0x52 (64 slots) -0.081 ns |
+| R queue of 3 entries, room from registers (no same-cycle pop), `rvalid` from a flop | 0x5E -0.012 ns |
 
 Full history: [A. Build History](../appendix/a-build-history.md).
 

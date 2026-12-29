@@ -10,12 +10,14 @@ Performance measurements, analysis, and optimization roadmap for the PCIe-AXI br
 
 The charts are generated from [perf/throughput.csv](perf/throughput.csv)
 by [perf/plot.py](perf/plot.py) (sources: 9.4.8.2 / 9.4.13, 9.4.11 and
-9.4.12 / 9.4.14 / 9.4.15). When a number in those tables changes, update the CSV and run
+9.4.12, 9.4.14-9.4.17). When a number in those tables changes, update the CSV and run
 the script.
 
-Current state (v8, build 0x5B, 64 host reads in flight, C2H read-ahead,
-Gen4 x16): H2C to DDR4 14061 MB/s, C2H 11732 MB/s (16 MB), 4 KB H2C /
-C2H 2156 / 3168 MB/s; the limits and the next steps are in 9.6 and 9.7.
+Current state (v8, build 0x63, 64 host reads in flight, Gen4 x16): H2C
+to DDR4 15939 MB/s, C2H 19101 MB/s (4 GB - 1; 15746 / 18310 MB/s at 16
+MB), 4 KB H2C / C2H 2148 / 3127 MB/s. H2C runs at the RX path's 16 GB/s,
+C2H at the DDR4 channel's read rate; the limits and the next steps are in
+9.6 and 9.7.
 
 ## 9.1 Current Configuration
 
@@ -596,10 +598,13 @@ GB): [9.4.11](#9411-design-v6-ddr4-controller-build-0x3c) and, with host reads i
 flight, [9.4.12](#9412-design-v7-host-reads-in-flight-builds-0x41-0x4d):
 H2C 10062 MB/s, C2H 3153 MB/s at 16 MB (0x4D); with H2C streaming
 ([9.4.14](#9414-design-v8-h2c-streaming-builds-0x51-0x58)) H2C 14018 MB/s (0x57), with C2H
-read-ahead ([9.4.15](#9415-design-v8-c2h-read-ahead-builds-0x59-0x5c)) C2H 11732 MB/s (0x5B).
+read-ahead ([9.4.15](#9415-design-v8-c2h-read-ahead-builds-0x59-0x5c)) C2H 11732 MB/s (0x5B), with
+the RX and DDR4 read fixes ([9.4.16](#9416-design-v8-rx-in-every-tx-state-ddr4-reads-in-block-ram-builds-0x5d-0x60))
+H2C 15760 / C2H 15937 MB/s (0x5F), with the bridge AW queue
+([9.4.17](#9417-design-v8-c2h-at-the-ddr4-read-rate-builds-0x61-0x64)) C2H 19101 MB/s (0x63).
 
-Still to do: RX beats taken while TX sends, more DDR4 lines in flight for
-C2H, bidirectional traffic.
+Still to do: bidirectional traffic (both engines at once), a wider RX
+path (H2C beyond 16 GB/s).
 
 ### 9.4.11 Design v6: DDR4 controller (Build 0x3C)
 
@@ -692,6 +697,8 @@ TLPs. v6 / v7 measured 2026-12-28, v8 2026-12-29.
 | 0x4D | v7 (32 reads in flight) | 1.94 us, 2111 MB/s | 1.32 us, 3103 MB/s |
 | 0x57 | v8 (H2C streaming, 64 reads) | 1.91 us, 2148 MB/s | 1.33 us, 3087 MB/s |
 | 0x5B | v8 (and C2H read-ahead) | 1.90 us, 2156 MB/s | 1.29 us, 3168 MB/s |
+| 0x5F | v8 (and the RX and DDR4 read fixes) | 1.90 us, 2156 MB/s | 1.30 us, 3151 MB/s |
+| 0x63 | v8 (and the bridge AW queue) | 1.91 us, 2148 MB/s | 1.31 us, 3127 MB/s |
 
 - v6 does not change the local RAM path: equal to v5 within 2 %.
 - v7: a 4 KB H2C is 8 reads of 512 B; they now overlap instead of waiting
@@ -783,6 +790,88 @@ us, 3168 MB/s.
   5 / 5 each, 4 GB - 1 also at offset 1 to the top of the 8 GB, RX FIFO
   overflow 0, no AER.
 
+### 9.4.16 Design v8: RX in every TX state, DDR4 reads in block RAM (Builds 0x5D-0x60)
+
+Two changes, each against one limit of 9.4.14 / 9.4.15:
+
+- **C2H:** the `ddr_axi` read response FIFO is a block RAM, 32 lines in
+  flight instead of 16 ([MAS 4.2.4](4-ddr4/mas.md#424-ddr_axi)); 0x5D has
+  only this change.
+- **H2C:** the bridge takes CplD and data beats in every TX state; only
+  requests wait for `TX_IDLE` ([MAS 2.2.2.2](2-pcie-bridge/mas.md#2222-decode)).
+  With it the R queue has 3 entries (timing, 0x5E).
+
+0x5F has 64 host reads in flight, 0x60 32 (same RTL). Same method as
+9.4.12, 2026-12-29 (0x5D measured while another build ran on the host;
+sizes of 64 KB and less are not used from it).
+
+| Size, iterations | H2C, 0x60 | C2H, 0x60 | H2C, 0x5F | C2H, 0x5F |
+|------------------|-----------|-----------|-----------|-----------|
+| 4 KB, 10 | 4.6 us, 899 MB/s | 4.5 us, 917 MB/s | 3.7 us, 1122 MB/s | 3.0 us, 1353 MB/s |
+| 64 KB, 10 | 14.3 us, 4583 MB/s | 10.3 us, 6387 MB/s | 13.4 us, 4886 MB/s | 10.1 us, 6518 MB/s |
+| 1 MB, 10 | 103 us, 10162 MB/s | 91.3 us, 11487 MB/s | 85.6 us, 12251 MB/s | 89.0 us, 11775 MB/s |
+| 16 MB, 10 | 1.24 ms, 13491 MB/s | 1.14 ms, 14716 MB/s | 1.06 ms, 15760 MB/s | 1.05 ms, 15937 MB/s |
+| 256 MB, 3 | 18.5 ms, 14542 MB/s | 16.4 ms, 16340 MB/s | 17.1 ms, 15687 MB/s | 16.4 ms, 16368 MB/s |
+| 4 GB - 1, 1 | 0.295 s, 14553 MB/s | 0.263 s, 16343 MB/s | 0.269 s, 15941 MB/s | 0.262 s, 16376 MB/s |
+
+0x5D (block RAM FIFO only, 64 reads), 16 MB x 10: C2H 16340 MB/s, H2C
+14063 MB/s. 4 KB per version (9.4.13 method, 0x5F): H2C 1.90 us, 2156
+MB/s; C2H 1.30 us, 3151 MB/s.
+
+- C2H: 11732 -> 16340 MB/s at 16 MB with 32 lines in flight (0x5D), 16376
+  MB/s at 4 GB - 1 on 0x5F. 5.2x v7.
+- H2C with 64 reads: 14061 -> 15760 MB/s at 16 MB, 15941 MB/s at 4 GB - 1,
+  99.6 % of the 16 GB/s the RX path takes (one 256-bit segment per
+  cycle). The CplD stream no longer stops while TX sends an MRd. With 32
+  reads (0x60) H2C stays at about 14.5 GB/s: the reads in flight are the
+  limit there (9.4.14).
+- The 16 MB x 10 runs vary by up to 10 % between runs (0x60 C2H 14716 at
+  16 MB, 16340 at 256 MB); the longer transfers are steadier.
+- Checks on 0x5D, 0x5F and 0x60: `dump_debug test`, `dma_test all` /
+  `irq` / `credits`, DDR4 `rw` / `sweep` / 8 GB pattern (19100 / 19150
+  MB/s), H2C and C2H byte offsets 1 / 3 / 5 / 7, `ddr` 16 KB - 16 MB 5 / 5
+  each, 4 GB - 1 also at offset 1 to the top of the 8 GB, RX FIFO overflow
+  0, no AER.
+
+### 9.4.17 Design v8: C2H at the DDR4 read rate (Builds 0x61-0x64)
+
+The DMA performance counters ([MAS 3.2.2.5](3-dma-engine/mas.md#3225-performance-counters))
+found the C2H limit of 0x5F: in simulation the engine's host AW waited 76
+% of the transfer, because the bridge took the next AW only after the
+previous write had moved to its TX buffer. The fix is a 2-entry AW queue
+in the bridge ([MAS 2.2.5](2-pcie-bridge/mas.md#225-host-write-path-mwr)); the C2H engine also reads 8
+chunks ahead (`LRD`) and `ddr_axi` keeps 8 bursts pending (`RPD`). 0x63
+has 64 host reads in flight, 0x64 32 (same RTL; 0x62 had the same
+function without two timing fixes). Same method as 9.4.12, 2026-12-29.
+
+| Size, iterations | H2C, 0x64 | C2H, 0x64 | H2C, 0x63 | C2H, 0x63 |
+|------------------|-----------|-----------|-----------|-----------|
+| 4 KB, 10 | 3.7 us, 1093 MB/s | 3.3 us, 1235 MB/s | 3.9 us, 1056 MB/s | 3.6 us, 1123 MB/s |
+| 64 KB, 10 | 13.4 us, 4890 MB/s | 9.4 us, 6939 MB/s | 12.5 us, 5243 MB/s | 9.3 us, 7072 MB/s |
+| 1 MB, 10 | 99.7 us, 10514 MB/s | 88.3 us, 11880 MB/s | 85.4 us, 12282 MB/s | 87.9 us, 11925 MB/s |
+| 16 MB, 10 | 1.22 ms, 13763 MB/s | 1.01 ms, 16581 MB/s | 1.07 ms, 15746 MB/s | 0.92 ms, 18310 MB/s |
+| 256 MB, 3 | 21.5 ms, 12458 MB/s | 14.1 ms, 19090 MB/s | 17.1 ms, 15663 MB/s | 14.1 ms, 19093 MB/s |
+| 4 GB - 1, 1 | 0.295 s, 14558 MB/s | 0.225 s, 19104 MB/s | 0.269 s, 15939 MB/s | 0.225 s, 19101 MB/s |
+
+Perf counters on 0x63, 256 MB (`DMA_TEST_PERF=1`), share of the busy
+cycles:
+
+| Direction | Cycles per 512 B | Source wait | Source held | Dest. W stall | Dest. AW stall | Reads at limit | DDR4 port out of lines |
+|-----------|------------------|-------------|-------------|---------------|----------------|----------------|------------------------|
+| H2C | 16.0 | 39.4 % | 10.6 % | 13.1 % | 81.3 % | 75.0 % | 0 |
+| C2H | 13.4 | 40.0 % | 0.1 % | 7.5 % | 7.7 % | 0 | 32.7 % |
+
+- C2H: 16376 -> 19101 MB/s at 4 GB - 1 (0x5F -> 0x63), the DDR4 channel's
+  read rate (the 8 GB pattern test reads at 19150 MB/s). 13.4 cycles per
+  512 B; the engine waits for DDR4 data and the DDR4 port for line
+  credits. 6.1x v7.
+- H2C: unchanged, 16.0 cycles per 512 B = one 32 B RX segment per cycle.
+  The local AW stall (81 %) is the planner raising each chunk's AW early;
+  the local W side is not the limit.
+- C2H no longer depends on the host reads in flight: 0x64 (32 reads)
+  gives the same 19104 MB/s.
+- Checks on 0x62, 0x63 and 0x64: as 9.4.16, all pass, no AER.
+
 ## 9.5 Simulation Benchmarks
 
 Verilator, 500 MHz, from `tb/run_tests.sh bench` (`test_benchmark.cpp`):
@@ -825,7 +914,8 @@ Efficiency: 32 / (32 + 20) = 61.5%
 | DDR4 channel 0 | 19.1 GB/s measured (21.3 GB/s peak) | 4.1 |
 
 **Bottlenecks (v8, builds 0x57 / 0x58, C2H from 0x5B):** the chunk
-buffers are gone (streaming); the table above still holds for DDR4.
+buffers are gone (streaming); the table above still holds for DDR4. The
+RX-in-`TX_IDLE` and 16-line limits were removed in 0x5F (next table).
 
 | Limit | Ceiling | Where |
 |-------|---------|-------|
@@ -834,6 +924,16 @@ buffers are gone (streaming); the table above still holds for DDR4.
 | RX path: one 256-bit segment per cycle | 16 GB/s | MAS 2.2.2.1 |
 | C2H (0x5B): `ddr_axi` 16 lines (1 KB) in flight over the DDR4 round trip | ~11.7 GB/s (estimate: ~88 ns round trip); measured 11.7 | MAS 4.2.4 |
 | C2H: bridge takes the next AW about 6 cycles after a write's last W beat (8 + 6 cycles per 512 B at 512 bits) | ~18 GB/s | MAS 2.2.5 |
+
+**Bottlenecks (v8, build 0x5F; C2H line updated for 0x63):**
+
+| Limit | Ceiling | Where |
+|-------|---------|-------|
+| H2C: RX path, one 256-bit segment per cycle out of `rx_seg_fifo` | 16 GB/s; measured 15.9 | MAS 2.2.2.1 |
+| H2C with 32 reads: reads in flight x 512 B / ~1.2 us | ~14 GB/s; measured 14.5 (0x60) | spec 2.1.5.1 |
+| C2H up to 0x61: the bridge's MWr intake, the next AW taken only after the previous write was copied out (about 14 cycles per 512 B); found with the DMA perf counters (MAS 3.2.2.5), removed with the AW queue (0x62) | ~18 GB/s; measured 16.4 | MAS 2.2.5 |
+| C2H from 0x62: DDR4 channel 0 reads | 19.1 GB/s; measured 19.1 | 4.1 |
+| DDR4 channel 0 | 19.1 GB/s measured | 4.1 |
 
 ## 9.7 Optimization Roadmap
 
@@ -877,11 +977,15 @@ counted). **Done** (0x57 / 0x58, 9.4.14): H2C to DDR4 13210 / 14018 MB/s
 at 16 MB with 32 / 64 reads (v7: 10062). Next, in this order:
 
 1. RX beats taken while TX sends (CplD handling does not need the TX
-   machine): H2C up to the 16 GB/s RX path.
+   machine): H2C up to the 16 GB/s RX path. **Done** (0x5F, 9.4.16): H2C
+   15760 MB/s at 16 MB, 15941 at 4 GB - 1. Beyond 16 GB/s the RX path
+   needs more than one segment per cycle.
 2. C2H: local reads ahead, more than one MWr buffered in the bridge.
-   **Done** (0x5B / 0x5C, 9.4.15): C2H 3150 -> 11732 MB/s. Next: a block
-   RAM response FIFO in `ddr_axi` for more lines in flight (DDR4 reads
-   19.1 GB/s).
+   **Done** (0x5B / 0x5C, 9.4.15): C2H 3150 -> 11732 MB/s; with the block
+   RAM response FIFO in `ddr_axi` (0x5D, 9.4.16) 16340 MB/s; with the
+   bridge AW queue (0x63, 9.4.17) 19101 MB/s, the DDR4 read rate. More
+   needs the second DDR4 channel (comp1, not connected on this board) or
+   C2H from host-side sources.
 
 ## 9.8 Timing Analysis History
 

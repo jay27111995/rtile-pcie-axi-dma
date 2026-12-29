@@ -40,6 +40,9 @@ module top
     input  logic          rx_st_hvalid,
     input  logic          rx_st_dvalid,
     input  logic [   2:0] rx_st_bar,
+    // the beat on rx_st_* is a header other than a CplD with data (from a
+    // register in rx_seg_fifo; the testbenches drive it with the beat)
+    input  logic          rx_st_req,
     output logic          rx_st_ready,
     output logic [ 127:0] tx_st_hdr,
     output logic [1023:0] tx_st_data,    // one TLP, up to 128 B (st0..st3)
@@ -182,6 +185,7 @@ module top
   logic [DMA_DATA_W-1:0] ddr_l_rdata;
   logic [1:0] ddr_l_bresp, ddr_l_rresp;
   logic ddr_l_awready, ddr_l_wready, ddr_l_bvalid, ddr_l_arready;
+  logic ddr_line_wait;  // DMA perf counter: the DDR4 port waits for line credits
   logic ddr_l_rvalid, ddr_l_rlast;
 
   // RAM arbiter signals (AXI4 with burst)
@@ -268,6 +272,7 @@ module top
       .rx_st_hvalid,
       .rx_st_dvalid,
       .rx_st_bar,
+      .rx_st_req,
       .rx_st_ready,
       .tx_st_hdr,
       .tx_st_data,
@@ -550,8 +555,10 @@ module top
   logic [63:0] axi_mst_rdata;
   logic axi_mst_awready, axi_mst_wready, axi_mst_bvalid;
 
+  // 254: the most that fit the 8 KB window (256 left entries 254-255
+  // unreadable, docs 8.6.1)
   axi_sniffer #(
-      .DEPTH(256)
+      .DEPTH(254)
   ) u_axi_master_sniffer (
       .clk,
       .rst_n(rst_n_axi_snf),
@@ -767,6 +774,7 @@ module top
       .s_dma_rlast(ddr_l_rlast),
       .s_dma_rvalid(ddr_l_rvalid),
       .s_dma_rready(src_rready && r_ddr),
+      .s_dma_line_wait(ddr_line_wait),
       .pll_locked(ddr_pll_locked),
       .local_reset_done(ddr_local_reset_done),
       .local_cal_success(ddr_local_cal_success),
@@ -954,7 +962,8 @@ module top
       .m_host_rready(dma_host_rready),
       // IRQ
       .irq_req(dma_irq_req),
-      .h2c_dbg
+      .h2c_dbg,
+      .ddr_line_wait
   );
 
   //=========================================================================

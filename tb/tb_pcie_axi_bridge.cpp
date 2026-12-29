@@ -28,6 +28,22 @@ void tick() {
   cycle++;
 }
 
+// Hold the request beat on rx_st_* (rx_st_req = 1) until the bridge takes
+// it: rx_st_ready depends on the beat (CplD / data beats in any state,
+// requests only while TX idles)
+void rx_request_taken() {
+  dut->rx_st_req = 1;
+  for (int t = 0; t < 10000; t++) {
+    dut->clk = 0;
+    dut->eval();
+    bool taken = dut->rx_st_ready;
+    tick();
+    if (taken)
+      break;
+  }
+  dut->rx_st_req = 0;
+}
+
 void reset() {
   dut->rst_n = 0;
   dut->rx_st_hvalid = 0;
@@ -35,6 +51,7 @@ void reset() {
   dut->rx_st_sop = 0;
   dut->rx_st_eop = 0;
   dut->rx_st_bar = 0;
+  dut->rx_st_req = 0;
   dut->tx_st_ready = 1;
   dut->link_up = 1;
   dut->ltssm_state = 0x11; // L0
@@ -140,7 +157,7 @@ bool test_mwr_triggers_axi_write() {
   dut->rx_st_dvalid = 1;
   dut->rx_st_bar = 0;
 
-  tick();
+  rx_request_taken();
 
   dut->rx_st_hvalid = 0;
   dut->rx_st_dvalid = 0;
@@ -195,7 +212,7 @@ bool test_mrd_triggers_axi_read() {
   dut->rx_st_dvalid = 0;
   dut->rx_st_bar = 0;
 
-  tick();
+  rx_request_taken();
 
   dut->rx_st_hvalid = 0;
   dut->rx_st_sop = 0;
@@ -244,7 +261,7 @@ bool test_cpld_generation() {
   dut->rx_st_dvalid = 0;
   dut->rx_st_bar = 0;
 
-  tick();
+  rx_request_taken();
 
   dut->rx_st_hvalid = 0;
   dut->rx_st_sop = 0;
