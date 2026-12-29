@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Rules and context for AI agents (Kiro, Claude, others) working on this
-repo. `CLAUDE.md` points here; keep one source.
+repo. This is the only agent file; tools that look for another name
+(e.g. `CLAUDE.md`) should be pointed here.
 
 **If `AGENTS.local.md` exists, read it too.** It holds the details of the
 local machines (hosts, paths, device addresses, lab conventions, quirks)
@@ -64,9 +65,11 @@ fail a test.
 
 ## Build
 
-- `./build_fpga.sh <revid> [width]` with the Quartus 25.3.1 environment
-  loaded (about 55 min; revid = next free hex, shown as the PCI
-  revision). The SOF lands in the repo root.
+- `./build_fpga.sh <revid> [width] [reads]` with the Quartus 25.3.1
+  environment loaded (about 55 min; revid = next free hex, shown as the
+  PCI revision). The SOF lands in the repo root. Git keeps only the SOF
+  of the latest hardware-verified build (force-added, replacing the
+  previous one; docs 8.2); ask before swapping it.
 - After every build check, before loading:
   - `build/output_files/pcie_bridge.sta.rpt`: Setup, Hold, Recovery,
     Removal and DDR summaries all `Pass` (core 500 MHz is tight; fix the

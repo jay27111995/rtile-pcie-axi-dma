@@ -44,8 +44,12 @@ The script:
 3. generates the EMIF PHY and calibration IP (`fpga/ip/ddr/*.ip`)
 4. runs synthesis, fit and timing
 
-Output: `pcie-bridge-revid-<rev>-w<width>-git-<describe>-md5-<md5>.sof`
-in the repository root (copy of `build/output_files/pcie_bridge.sof`).
+Output: `pcie-bridge-revid-<rev>-w<width>-rd<reads>-git-<describe>-md5-<md5>.sof`
+in the repository root (copy of `build/output_files/pcie_bridge.sof`;
+`git-unknown` when built outside a git checkout). SOFs are ignored by
+git, except one: the SOF of the latest build verified on hardware
+(timing met, the checks of 8.5 passed), force-added in place of the
+previous one. Now: 0x63 (`...-w512-rd64-git-b00c375-...`, chapter 9.4.17).
 
 ## 8.3 Timing and build checks
 

@@ -35,7 +35,9 @@ cd tb && ./run_tests.sh     # Run regression + benchmarks
 
 ### Hardware
 
-Build the bitstream with `./build_fpga.sh <revid>` and program it with the
+The repository root holds the SOF of the latest hardware-verified build
+(0x63, 64 host reads in flight). Build your own with `./build_fpga.sh
+<revid> [width] [reads]` and program it with the
 step-by-step procedure in [8.4](docs/8-build-and-bringup.md#84-loading-a-sof)
 (book, remove device, disable link, JTAG program, re-enable link, rescan,
 bind vfio-pci, verify).
