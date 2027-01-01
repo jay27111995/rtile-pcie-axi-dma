@@ -153,6 +153,11 @@ echo $PCIE_EP | sudo tee /sys/bus/pci/drivers/vfio-pci/bind
 
 **Test hooks (environment variables)**
 
+Pass them through `sudo` with `sudo env VAR=value ./dma_test ...`.
+`VAR=value sudo -E ./dma_test ...` works with classic sudo, but sudo-rs
+(the default on newer Ubuntu) ignores `-E`, and the tool then runs with
+the defaults without saying so.
+
 | Variable | Effect |
 |----------|--------|
 | `PCIE_IOMMU=auto\|iommufd\|container` | IOMMU backend (hardware) |

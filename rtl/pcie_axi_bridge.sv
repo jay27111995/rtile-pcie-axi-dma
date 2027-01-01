@@ -206,7 +206,6 @@ module pcie_axi_bridge
   wire  [ 4:0] rx_type = hdr_type(rx_st_hdr);
   wire  [ 9:0] rx_len = hdr_len(rx_st_hdr);
   wire  [15:0] rx_rid = hdr_rid(rx_st_hdr);
-  wire  [ 7:0] rx_tag = hdr_tag(rx_st_hdr);
   wire  [ 3:0] rx_fbe = hdr_fbe(rx_st_hdr);
   wire  [ 3:0] rx_lbe = hdr_lbe(rx_st_hdr);
   wire  [63:0] rx_addr = is_4dw(rx_fmt) ? hdr_addr64(rx_st_hdr) : {32'b0, hdr_addr32(rx_st_hdr)};
@@ -907,7 +906,13 @@ module pcie_axi_bridge
 
   // BAR completion info (saved from RX)
   logic [15:0] bar_req_rid;
-  logic [7:0] bar_req_tag;
+  // 10-bit tag, TC and Attr of the BAR read, returned in its CplDs (up to
+  // build 0x63 only tag bits [7:0] were returned and TC / Attr were 0: a
+  // host whose root port sends 10-bit tags, dut19 with 10BitTagReq+, got
+  // completions it could not match and timed out, handled firmware-first)
+  logic [9:0] bar_req_tag;
+  logic [2:0] bar_req_tc;
+  logic [2:0] bar_req_attr;
   logic [6:0] bar_req_lower_addr;  // Lower addr for current CplD
   logic [9:0] bar_req_len;  // Original requested length in DWs
   logic [31:0] bar_req_addr;  // Current AXI read address
@@ -917,6 +922,14 @@ module pcie_axi_bridge
   logic [3:0] bar_req_fbe;  // First byte enable (from MRd)
   logic [3:0] bar_req_lbe;  // Last byte enable (from MRd)
   logic bar_first_cpl;  // Is this the first CplD?
+  // Bytes the byte enables leave out at the start of the first DW and at
+  // the end of the last DW (PCIe 6.0 2.3.1.1: Byte Count and Lower Address
+  // count enabled bytes only). bar_bytes_remaining stays in whole DWs for
+  // the CplD split; these adjust the reported fields. Up to 0x63 the full
+  // DWs were reported: a host that checks (dut19, firmware-first) may treat
+  // that as a Malformed TLP, fatal there.
+  logic [1:0] bar_lead;
+  logic [1:0] bar_trail;
   logic bar_dw1_hi;  // 1-DW read of the upper DW of a QW
   logic [4:0] bar_cpl_dw;  // DWs carried by the current CplD
   logic [63:0] bar_cpl_data;
@@ -1005,6 +1018,18 @@ module pcie_axi_bridge
                   {6'b0, bar_dw_count + 5'd2, 2'b00} >= bar_bytes_remaining;
   end
 
+  // Byte enables -> bytes left out (PCIe 6.0 2.3.1.1, Table 2-39 / 2-40):
+  // be_lead = disabled bytes before the first enabled one (First DW BE),
+  // be_trail = disabled bytes after the last enabled one (Last DW BE, or
+  // the First DW BE of a 1-DW read). An all-zero BE (zero-length read)
+  // counts as 1 byte at offset 0: lead 0, trail 3.
+  function automatic logic [1:0] be_lead(input logic [3:0] be);
+    return be[0] ? 2'd0 : be[1] ? 2'd1 : be[2] ? 2'd2 : be[3] ? 2'd3 : 2'd0;
+  endfunction
+  function automatic logic [1:0] be_trail(input logic [3:0] be);
+    return be[3] ? 2'd0 : be[2] ? 2'd1 : be[1] ? 2'd2 : 2'd3;
+  endfunction
+
   // BAR write response taken last cycle (timing: 0x52 failed by 0.051 ns
   // from ddr_test's bvalid through the top-level B OR into tx_state)
   logic bar_b_done;
@@ -1037,6 +1062,8 @@ module pcie_axi_bridge
       // BAR request state
       bar_req_rid <= 0;
       bar_req_tag <= 0;
+      bar_req_tc <= 0;
+      bar_req_attr <= 0;
       bar_req_lower_addr <= 0;
       bar_req_len <= 0;
       bar_req_addr <= 0;
@@ -1047,6 +1074,8 @@ module pcie_axi_bridge
       bar_req_lbe <= 0;
       bar_first_cpl <= 0;
       bar_dw1_hi <= 0;
+      bar_lead <= 0;
+      bar_trail <= 0;
       bar_cpl_dw <= 0;
       dma_turn <= 0;
     end else begin
@@ -1096,7 +1125,9 @@ module pcie_axi_bridge
           end else if (rx_is_mrd && rx_st_bar == 3'd0) begin
             dma_turn <= dma_tx_pending;
             bar_req_rid <= rx_rid;
-            bar_req_tag <= rx_tag;
+            bar_req_tag <= hdr_tag10(rx_st_hdr);
+            bar_req_tc <= hdr_tc(rx_st_hdr);
+            bar_req_attr <= hdr_attr(rx_st_hdr);
             bar_req_lower_addr <= rx_addr[6:0];
             bar_req_len <= rx_len;
             bar_req_addr <= rx_addr[AXI_ADDR_W-1:0];
@@ -1104,12 +1135,11 @@ module pcie_axi_bridge
             bar_req_lbe <= rx_lbe;
             bar_first_cpl <= 1;
             bar_dw1_hi <= rx_dw1_hi;
-            // Calculate total bytes: len * 4, adjusted by byte enables
-            // For len=1: bytes = popcount(fbe)
-            // For len>1: bytes = (len-2)*4 + popcount(fbe) + popcount(lbe)
-            // Simplified: just use len*4 for now (full DWs)
-            // len * 4 bytes; Length 0 encodes 1024 DW (4 KB)
+            // Whole DWs (Length 0 encodes 1024 DW, 4 KB); the enabled-byte
+            // adjustment is in bar_lead / bar_trail
             bar_bytes_remaining <= (rx_len == 10'd0) ? 13'd4096 : {1'b0, rx_len, 2'b00};
+            bar_lead <= be_lead(rx_fbe);
+            bar_trail <= (rx_len == 10'd1) ? be_trail(rx_fbe) : be_trail(rx_lbe);
             bar_dw_count <= 0;
             s_axi_araddr <= rx_addr[AXI_ADDR_W-1:0];
             s_axi_arvalid <= 1;
@@ -1206,20 +1236,38 @@ module pcie_axi_bridge
             tx_st_dvalid <= 1;
 
             tx_hdr_r <= {
-              // DW0: Fmt=010 (3DW+data), Type=01010 (CplD), Length in DW
+              // DW0: Fmt=010 (3DW+data), Type=01010 (CplD), T9, TC, T8,
+              // Attr[2], LN, TH, TD, EP, Attr[1:0], AT, Length in DW; tag
+              // bits, TC and Attr from the request
               {
-                3'b010, 5'b01010, 8'b0, 6'b0, 5'b0, cpl_dw_this
+                3'b010,
+                5'b01010,
+                bar_req_tag[9],
+                bar_req_tc,
+                bar_req_tag[8],
+                bar_req_attr[2],
+                4'b0,
+                bar_req_attr[1:0],
+                2'b00,
+                5'b0,
+                cpl_dw_this
               },
               // DW1: Completer ID, Status, BCM=0, ByteCount (remaining bytes)
               {
                 completer_id,
                 (bar_cpl_status == AXI_OKAY) ? 3'b000 : 3'b001,
                 1'b0,
-                bar_bytes_remaining[11:0]  // 4096 encodes as 0
+                // enabled bytes still owed; 4096 encodes as 0
+                12'(bar_bytes_remaining - (bar_first_cpl ? 13'(bar_lead) : 13'd0) - 13'(bar_trail))
               },
-              // DW2: Requester ID, Tag, Lower Address (for this CplD)
+              // DW2: Requester ID, Tag, Lower Address (for this CplD; the
+              // first one points at the first enabled byte)
               {
-                bar_req_rid, bar_req_tag, 1'b0, bar_req_lower_addr
+                bar_req_rid,
+                bar_req_tag[7:0],
+                1'b0,
+                bar_req_lower_addr[6:2],
+                bar_first_cpl ? bar_lead : 2'b00
               },
               32'b0
             };

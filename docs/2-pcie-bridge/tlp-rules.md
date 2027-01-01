@@ -20,6 +20,8 @@ UG-20316 ("UG" below).
 | Root complex RCB is 64 or 128 B (this host: 64 B, `lspci` LnkCtl). A read that does not cross an RCB boundary must be completed with **one** CplD containing all data. A read that crosses may be split: the first CplD ends at an RCB multiple (or the end), middle CplDs are RCB multiples, the last ends at the end of the request. CplDs return in increasing address order; Byte Count is the remaining bytes. Receivers may check; a violation is Malformed. | 2.3.1.1, p.214-215 |
 | A completion must not carry more than the sender's MPS. Only bytes enabled in the request's First/Last BE are valid in the first/last DW. | 2.3.1.1, p.214-215 |
 | In the first/last DW of read data only the enabled bytes are valid. | 2.3.1.1, p.215 |
+| A completer that advertises 10-Bit Tag Completer Supported must accept tags up to 1023 and return all 10 bits: T9 in DW0 bit 23, T8 in DW0 bit 19, Tag[7:0] in the completion's DW2. A requester may use them once its 10-Bit Tag Requester Enable is set (the Linux PCI core sets it when the completer supports them). | 2.2.6.2 |
+| A completion carries the same Traffic Class and Attr (No Snoop, Relaxed Ordering, IDO) as its request. | 2.2.9 |
 
 ## 2.3.2 R-Tile Avalon-ST, x16 double-width (UG 4.3.1)
 

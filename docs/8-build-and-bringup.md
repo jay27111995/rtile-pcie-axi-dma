@@ -49,7 +49,8 @@ in the repository root (copy of `build/output_files/pcie_bridge.sof`;
 `git-unknown` when built outside a git checkout). SOFs are ignored by
 git, except one: the SOF of the latest build verified on hardware
 (timing met, the checks of 8.5 passed), force-added in place of the
-previous one. Now: 0x63 (`...-w512-rd64-git-b00c375-...`, chapter 9.4.17).
+previous one. Now: 0x66 (64 host reads, verified on a Gen4 and a Gen5
+host, chapter 9.4.18).
 
 ## 8.3 Timing and build checks
 
@@ -183,6 +184,16 @@ endpoint's node ([9.4.5](9-performance.md#945-numa-placement-study-build-0x1c)).
 
 ### 8.6.3 Done
 
+- [x] **Host hang on a Gen5 host with 10-bit tags** (dut19, every design
+      up to 0x63): the root port there has 10-Bit Tag Requester enabled
+      and the endpoint advertises 10-Bit Tag Completer Supported, so BAR
+      reads may carry tags 256-1023. The bridge returned only tag bits 7:0
+      (and TC / Attr 0); the host could not match the CplD and raised a
+      fatal error, handled firmware-first (APEI), with nothing in the
+      kernel log. The next boot's BERT record showed one of our BAR CplDs
+      as the cause. Fixed in 0x65 (spec 2.1.4.2, `tb_rtile` test 36);
+      dut19 then passed every check at Gen5 x16. 0x66 also reports Byte
+      Count / Lower Address from the byte enables (test 37)
 - [x] Engine pipelining (v8, 0x51-0x64): H2C and C2H stream with
       read-ahead (no chunk buffers), 64 host reads in flight, CplDs taken
       in every TX state, DDR4 read FIFO in block RAM, bridge AW queue; H2C

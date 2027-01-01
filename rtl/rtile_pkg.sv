@@ -63,6 +63,20 @@ package rtile_pkg;
   function automatic logic [7:0] hdr_tag(logic [127:0] h);
     return h[79:72];
   endfunction
+  // 10-bit tag: T9 (DW0 bit 23), T8 (DW0 bit 19) and the 8 bits of DW1
+  // (PCIe 6.0 2.2.6.2). A completer that advertises 10-Bit Tag Completer
+  // Supported (the R-Tile default) must return all 10 bits.
+  function automatic logic [9:0] hdr_tag10(logic [127:0] h);
+    return {h[119], h[115], h[79:72]};
+  endfunction
+  // Traffic Class (DW0 [22:20]) and Attr {Attr[2] (DW0 bit 18), Attr[1:0]
+  // (DW0 [13:12])}: a completion carries those of its request (2.2.9)
+  function automatic logic [2:0] hdr_tc(logic [127:0] h);
+    return h[118:116];
+  endfunction
+  function automatic logic [2:0] hdr_attr(logic [127:0] h);
+    return {h[114], h[109:108]};
+  endfunction
   function automatic logic [3:0] hdr_lbe(logic [127:0] h);
     return h[71:68];
   endfunction

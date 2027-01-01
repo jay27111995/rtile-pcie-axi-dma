@@ -2387,6 +2387,136 @@ test13:
         fail++;
       }
     }
+
+    // Test 36: BAR reads with 10-bit tags, TC and Attr. A root port with
+    // 10-Bit Tag Requester enabled (dut19) may send tags 256-1023: T9 in
+    // DW0 bit 23, T8 in bit 19. Every CplD must return the full tag and
+    // the request's TC (DW0 [22:20]) and Attr (bit 18, [13:12]) (PCIe 6.0
+    // 2.2.6.2, 2.2.9). Up to 0x63 these bits were 0 and the host could not
+    // match the completion. One 2-DW read and one 128 B read (2 CplDs,
+    // split at the RCB).
+    mark_test(36);
+    printf("Test 36: BAR reads with 10-bit tags, TC and Attr\n");
+    {
+      bool ok = true;
+      for (int q = 0; q < 16; q++)
+        send_mwr(0x1600 + 8 * q, 0x3636000000000000ULL | q);
+      struct R {
+        uint16_t tag;
+        uint8_t tc, attr; // attr = {Attr[2], Attr[1:0]}
+        uint16_t len_dw;
+      };
+      const R rs[] = {
+          {0x2A5, 3, 0b110, 2}, {0x1FF, 0, 0b001, 32}, {0x300, 7, 0b111, 2}};
+      for (const R &r : rs) {
+        RxBeat b;
+        b.hvalid = b.sop = b.eop = true;
+        b.hdr[3] = (0b001u << 29) | (0b00000u << 24) |
+                   ((uint32_t)(r.tag >> 9 & 1) << 23) | ((uint32_t)r.tc << 20) |
+                   ((uint32_t)(r.tag >> 8 & 1) << 19) |
+                   ((uint32_t)(r.attr >> 2 & 1) << 18) |
+                   ((uint32_t)(r.attr & 3) << 12) | (r.len_dw & 0x3FF);
+        b.hdr[2] = (0x0200u << 16) | ((uint32_t)(r.tag & 0xFF) << 8) | 0xFF;
+        b.hdr[0] = 0x1600;
+        rx_send(b);
+        int got = 0, want = r.len_dw > 16 ? 2 : 1;
+        for (int i = 0; i < 200 && got < want; i++) {
+          tick();
+          if (!(dut->tx_st_hvalid && dut->tx_st_sop))
+            continue;
+          uint32_t dw0 = dut->tx_st_hdr[3];
+          if (((dw0 >> 29) & 7) != 0b010 || ((dw0 >> 24) & 0x1F) != 0b01010)
+            continue;
+          uint16_t tag =
+              (uint16_t)((dw0 >> 23 & 1) << 9 | (dw0 >> 19 & 1) << 8 |
+                         ((dut->tx_st_hdr[1] >> 8) & 0xFF));
+          uint8_t tc = (dw0 >> 20) & 7;
+          uint8_t attr = (uint8_t)((dw0 >> 18 & 1) << 2 | ((dw0 >> 12) & 3));
+          bool m = tag == r.tag && tc == r.tc && attr == r.attr;
+          if (!m)
+            printf("    CplD %d of tag 0x%03x: tag 0x%03x TC %u Attr %u "
+                   "(expected TC %u Attr %u)\n",
+                   got, r.tag, tag, tc, attr, r.tc, r.attr);
+          ok &= m && dut->tx_st_data[0] == (uint32_t)(got * 8) &&
+                dut->tx_st_data[1] == 0x36360000u;
+          got++;
+        }
+        ok &= got == want;
+      }
+      ok &= check_tlps("10-bit tags");
+      if (ok) {
+        printf("  [OK] PASS\n");
+        pass++;
+      } else {
+        printf("  [X] FAIL\n");
+        fail++;
+      }
+    }
+
+    // Test 37: Byte Count and Lower Address of BAR read CplDs count the
+    // enabled bytes only (PCIe 6.0 2.3.1.1, Tables 2-39 / 2-40). Up to
+    // 0x63 the bridge reported whole DWs. Per case: Length, First / Last DW
+    // BE, address, and per CplD the expected Byte Count and Lower Address.
+    mark_test(37);
+    printf("Test 37: BAR read Byte Count / Lower Address with byte enables\n");
+    {
+      bool ok = true;
+      struct C {
+        uint16_t len_dw;
+        uint8_t fbe, lbe;
+        uint32_t addr;
+        int ncpl;
+        uint16_t bc[3];
+        uint8_t la[3];
+      };
+      const C cs[] = {
+          {1, 0x6, 0x0, 0x1604, 1, {2}, {0x05}}, // bytes 1-2 of a DW
+          {1, 0x0, 0x0, 0x1604, 1, {1}, {0x04}}, // zero-length read
+          {1, 0x9, 0x0, 0x1600, 1, {4}, {0x00}}, // 1xx1: whole DW
+          {2, 0xC, 0x3, 0x1608, 1, {4}, {0x0A}}, // 2 + 2 bytes
+          // 128 B from 0x1620: CplDs of 8 DW (to the RCB), 16 DW (the most
+          // the bridge collects), 8 DW
+          {32, 0xE, 0x7, 0x1620, 3, {126, 95, 31}, {0x21, 0x40, 0x00}},
+      };
+      int k = 0;
+      for (const C &c : cs) {
+        RxBeat b;
+        b.hvalid = b.sop = b.eop = true;
+        b.hdr[3] = (0b001u << 29) | (0b00000u << 24) | (c.len_dw & 0x3FF);
+        b.hdr[2] = (0x0200u << 16) | ((uint32_t)(0x40 + k) << 8) |
+                   ((uint32_t)c.lbe << 4) | c.fbe;
+        b.hdr[0] = c.addr;
+        rx_send(b);
+        int got = 0;
+        for (int i = 0; i < 300 && got < c.ncpl; i++) {
+          tick();
+          if (!(dut->tx_st_hvalid && dut->tx_st_sop))
+            continue;
+          uint32_t dw0 = dut->tx_st_hdr[3];
+          if (((dw0 >> 29) & 7) != 0b010 || ((dw0 >> 24) & 0x1F) != 0b01010)
+            continue;
+          uint16_t bc = dut->tx_st_hdr[2] & 0xFFF;
+          uint8_t la = dut->tx_st_hdr[1] & 0x7F;
+          bool m = bc == c.bc[got] && la == c.la[got];
+          if (!m)
+            printf("    case %d CplD %d: Byte Count %u Lower Address 0x%02x "
+                   "(expected %u, 0x%02x)\n",
+                   k, got, bc, la, c.bc[got], c.la[got]);
+          ok &= m;
+          got++;
+        }
+        ok &= got == c.ncpl;
+        k++;
+      }
+      ok &= check_tlps("byte enables");
+      if (ok) {
+        printf("  [OK] PASS\n");
+        pass++;
+      } else {
+        printf("  [X] FAIL\n");
+        fail++;
+      }
+    }
   }
 
 done:

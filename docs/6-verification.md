@@ -9,7 +9,7 @@ the dev host.
 | Level | What | Where |
 |-------|------|-------|
 | 1. Unit | one module or model against its own testbench | `tb/run_*.sh` (6.2) |
-| 2. Integration | `top` with the R-Tile and DDR4 models, 35 tests, every DMA width | `tb/run.sh` (6.3) |
+| 2. Integration | `top` with the R-Tile and DDR4 models, 37 tests, every DMA width | `tb/run.sh` (6.3) |
 | 3. Co-simulation | the real host tools against `top` over a socket | `tb/sim_server` (6.5) |
 | 4. Regression | everything plus benchmarks | `tb/run_tests.sh` |
 | 5. Hardware | n-1 checks, then the new feature, on the board | [8.5](8-build-and-bringup.md#85-hardware-checks) |
@@ -75,7 +75,7 @@ cd tb
 DMA_W=64 ./run.sh        # 64, 128, 256, 512, 1024
 ```
 
-Runs 35 tests (37 checks: 11 and 13 have two) (`DMA_W=64|128|256|512|1024 ./run.sh`, default 512, sets the
+Runs 37 tests (39 checks: 11 and 13 have two) (`DMA_W=64|128|256|512|1024 ./run.sh`, default 512, sets the
 DMA datapath width, see [3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)):
 1. RAM write/read
 2. RAM multiple addresses
@@ -137,6 +137,15 @@ DMA datapath width, see [3.1.2.1](3-dma-engine/spec.md#3121-dw-datapath-width)):
     13.8 without the bridge's AW queue). Also reads the DMA perf counters
     and checks the busy count against the measured cycles and every stall
     count against the busy count (printed)
+36. BAR reads with 10-bit tags (0x2A5, 0x1FF, 0x300), non-zero TC and
+    Attr: every CplD returns the full tag, TC and Attr; one read splits
+    into 2 CplDs at the RCB. The bridge up to 0x63 fails it (tag 0x2A5
+    came back as 0x0A5)
+37. BAR read Byte Count and Lower Address with byte enables: 1-DW reads
+    with BE `0110`, `0000`, `1001`, a 2-DW read with First / Last BE
+    `1100` / `0011`, a 128 B read with `1110` / `0111` split into 3 CplDs
+    (RCB, 16 DW); expected values from PCIe 6.0 Tables 2-39 / 2-40. The
+    bridge up to 0x65 fails it (whole DWs)
 
 Host read model: `TB_CPL_LAT=<cycles>`, `TB_CPL_JIT=<cycles>` and
 `TB_CPL_REORDER=1` delay every host read and let the host send the CplDs
@@ -274,6 +283,8 @@ Feature to test. Details per block in the MAS chapters (2.2.11, 3.2.9,
 | Feature | Unit | Integration | Co-sim | Hardware |
 |---------|------|-------------|--------|----------|
 | BAR read / write, CplD fields, RCB | - | 1, 2, 6-9, 14, 15 | `dump_debug sim test` | `dump_debug test` |
+| BAR CplD returns 10-bit tag, TC, Attr | - | 36 | - | dut19 (root port with 10-Bit Tag Requester), 0x65 |
+| BAR CplD Byte Count / Lower Address from byte enables | - | 37 | - | - (the host tools read whole QWs) |
 | Address decode | - | 18 | - | - |
 | R-Tile RX segments, readyLatency 27, drain one segment per cycle, request bit | `run_rx_fifo.sh`, `run_rtile_model.sh` | all | `-segs` (real `rx_seg_fifo` in `sim_server`) | all; RX FIFO overflow 0 at 32 (0x4D) and 64 (0x63) reads in flight |
 | CplDs taken in every TX state, requests only in `TX_IDLE` (v8) | `run_bridge.sh` | all (the testbench holds a beat until taken), 34 | `dma_test sim all` | `dma_test ddr` H2C 15939 MB/s (0x63) |

@@ -152,11 +152,21 @@ from `msix_table`: one MWr per handshake.
   gets one CplD; a longer read gets CplDs that end on 64 B boundaries,
   the last one at the end of the request.
 - Per CplD: Length = DWs it carries (a 1-DW `readl` gets a 1-DW CplD),
-  Byte Count = bytes still owed including this CplD (4096 encodes as 0),
-  Lower Address = its first byte (bits 6:0).
+  Byte Count = enabled bytes still owed including this CplD (4096 encodes
+  as 0), Lower Address = its first byte (bits 6:0); in the first CplD
+  bits 1:0 point at the first enabled byte. Bytes disabled by the First /
+  Last DW BE are not counted (PCIe 6.0 2.3.1.1, Tables 2-39 / 2-40; a
+  1-DW read with BE `0000` counts 1 byte). Up to 0x65 whole DWs were
+  reported.
+- Tag, TC and Attr: every CplD returns the request's full **10-bit tag**
+  (T9 in DW0 bit 23, T8 in bit 19, bits 7:0 in DW2), its Traffic Class
+  and its Attr bits (PCIe 6.0 2.2.6.2, 2.2.9). The R-Tile advertises
+  10-Bit Tag Completer Supported, so a host whose root port has 10-Bit Tag
+  Requester enabled may use tags 256-1023. Up to build 0x63 only tag bits
+  7:0 were returned and TC / Attr were 0; such a host could not match the
+  completion (dut19, 8.6.1).
 - Status: Successful Completion, or Unsupported Request if the slave
   returned a non-OKAY `rresp` (the slaves in `top` always return OKAY).
-- Byte Count counts whole DWs (First / Last DW BE are not subtracted).
 
 ### 2.1.4.3 Completer ID
 

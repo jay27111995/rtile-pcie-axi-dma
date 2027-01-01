@@ -78,6 +78,19 @@ timing met): H2C to DDR4 15939 MB/s (the RX path's 16 GB/s), C2H from DDR4
   H2C 16.0 (RX path bound).
 - AXI master sniffer: 254 entries (256 left entries 254-255 outside the
   8 KB window); `axi_sniffer` rejects a `DEPTH` that does not fit.
+- Bridge BAR completions return the request's full 10-bit tag (T9 / T8 in
+  DW0), TC and Attr (PCIe 6.0 2.2.6.2, 2.2.9). Up to 0x63 only tag bits
+  7:0 went back and TC / Attr were 0: on a host whose root port sends
+  10-bit tags (dut19) the completion did not match, the read timed out
+  and the error, handled firmware-first, hung the host. `tb_rtile` test
+  36 (the old bridge fails it).
+- Bridge BAR completions report Byte Count and Lower Address from the
+  request's byte enables (PCIe 6.0 2.3.1.1); up to 0x65 whole DWs were
+  reported, which a checking host may treat as Malformed. `tb_rtile` test
+  37 (the old bridge fails it).
+- dut19 (Gen5 x16, 10-bit tags, firmware-first errors): 0x65 passes every
+  hardware check, H2C 15957 / C2H 19105 MB/s at 4 GB - 1 (the BERT record
+  of the earlier hang showed one of our BAR CplDs as the fatal error).
 - `fpga/axi_bridge_hw.sv`: `` `timescale `` and `` `default_nettype `` on
   separate lines again (a formatter had joined them; Quartus accepted it,
   the Verilator build of `sim_server` did not).

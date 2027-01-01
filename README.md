@@ -29,14 +29,14 @@ Intel Agilex 7 R-Tile (PCIe Gen5 x16).
 ### Simulation
 
 ```bash
-cd tb && ./run.sh           # Run all 35 integration tests (DMA_W=64..1024, default 512; DMA_RD=1..64)
+cd tb && ./run.sh           # Run all 37 integration tests (DMA_W=64..1024, default 512; DMA_RD=1..64)
 cd tb && ./run_tests.sh     # Run regression + benchmarks
 ```
 
 ### Hardware
 
 The repository root holds the SOF of the latest hardware-verified build
-(0x63, 64 host reads in flight). Build your own with `./build_fpga.sh
+(0x66, 64 host reads in flight, verified at Gen4 and Gen5). Build your own with `./build_fpga.sh
 <revid> [width] [reads]` and program it with the
 step-by-step procedure in [8.4](docs/8-build-and-bringup.md#84-loading-a-sof)
 (book, remove device, disable link, JTAG program, re-enable link, rescan,
@@ -100,7 +100,7 @@ AI agents: see [AGENTS.md](AGENTS.md).
 
 | Test Suite | Result |
 |------------|--------|
-| Integration tests | 37/37 checks PASS (35 tests, DMA width 64, 128, 256, 512, 1024; 1-64 reads in flight) |
+| Integration tests | 39/39 checks PASS (37 tests, DMA width 64, 128, 256, 512, 1024; 1-64 reads in flight) |
 | DDR4 test block and DMA port | 37/37 PASS |
 | DDR4 controller (random traffic, afi_wlat 1-3) | 10/10 PASS |
 | DMA burst tests | 13/13 PASS |

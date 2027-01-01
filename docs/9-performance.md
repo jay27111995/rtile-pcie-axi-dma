@@ -872,6 +872,31 @@ cycles:
   gives the same 19104 MB/s.
 - Checks on 0x62, 0x63 and 0x64: as 9.4.16, all pass, no AER.
 
+### 9.4.18 Gen5 host (Build 0x66)
+
+The same build on a Gen5 x16 host (Xeon 6, root port with 10-Bit Tag
+Requester, PCIe errors firmware-first). Every design up to 0x63 hung
+that host during the first BAR accesses: our BAR completions returned
+only 8 tag bits (8.6.3). 0x65 / 0x66 fix that. Same method as 9.4.12,
+endpoint NUMA node, 2026-12-31.
+
+| Size, iterations | H2C, Gen5 | C2H, Gen5 | H2C, Gen4 (0x66) | C2H, Gen4 (0x66) |
+|------------------|-----------|-----------|------------------|------------------|
+| 4 KB, 10 | 3.2 us, 1300 MB/s | 2.3 us, 1745 MB/s | 3.6 us, 1127 MB/s | 3.1 us, 1332 MB/s |
+| 64 KB, 10 | 11.1 us, 5917 MB/s | 9.9 us, 6641 MB/s | 12.7 us, 5154 MB/s | 9.6 us, 6833 MB/s |
+| 1 MB, 10 | 106 us, 9860 MB/s | 97.9 us, 10714 MB/s | 85.1 us, 12317 MB/s | 88.0 us, 11915 MB/s |
+| 16 MB, 10 | 1.05 ms, 15921 MB/s | 0.88 ms, 19064 MB/s | 1.06 ms, 15773 MB/s | 0.91 ms, 18375 MB/s |
+| 256 MB, 3 | 16.8 ms, 15954 MB/s | 14.1 ms, 19103 MB/s | 17.1 ms, 15679 MB/s | 14.1 ms, 19091 MB/s |
+| 4 GB - 1, 1 | 0.269 s, 15957 MB/s | 0.225 s, 19105 MB/s | 0.269 s, 15941 MB/s | 0.225 s, 19103 MB/s |
+
+- The link speed does not change the large transfers: both stay at the
+  design's limits, H2C the RX path (16.0 cycles per 512 B on both hosts),
+  C2H the DDR4 read rate (13.4 cycles). The perf counters read the same.
+- Smaller transfers vary between the hosts by up to 20 % either way
+  (host latency, one run of 10).
+- All checks pass, no AER, no kernel errors (log kept over a second
+  connection during the runs).
+
 ## 9.5 Simulation Benchmarks
 
 Verilator, 500 MHz, from `tb/run_tests.sh bench` (`test_benchmark.cpp`):
